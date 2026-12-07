@@ -25,7 +25,8 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+const rawPort = Number(process.env.PORT);
+const PORT = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 3000;
 const DIST_INDEX_PATH = path.resolve(__dirname, 'dist', 'index.html');
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
@@ -37,6 +38,24 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
+
+  // Gracefully return Polish JSON errors for malformed or oversized JSON request bodies
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && typeof err === 'object') {
+      const httpErr = err as { type?: string; status?: number };
+      if (httpErr.type === 'entity.too.large' || httpErr.status === 413) {
+        return res.status(413).json({
+          error: 'Przesłane dane lub zdjęcie są zbyt duże (maksymalnie 12 MB). Zmniejsz plik i spróbuj ponownie.',
+        });
+      }
+      if (httpErr.type === 'entity.parse.failed' || httpErr.status === 400) {
+        return res.status(400).json({
+          error: 'Nieprawidłowy format danych przesłanych do serwera.',
+        });
+      }
+    }
+    return next(err);
+  });
 
   // Basic security headers for API responses
   app.use((_req, res, next) => {
@@ -88,7 +107,20 @@ async function startServer() {
         error: 'Odpowiedź modelu AI była niepełna lub niepoprawna. Spróbuj ponownie.',
       });
     }
-    return res.status(400).json({ error: message });
+    const looksLikePolishDomainMessage =
+      message.length > 0 &&
+      message.length <= 240 &&
+      !message.startsWith('{') &&
+      !/\b(TypeError|ReferenceError|RangeError|SyntaxError|Error:|stack|ECONN|HTTP \d|Cannot read|undefined|null|fetch failed|Invalid argument|RESOURCE_EXHAUSTED|PERMISSION_DENIED)\b/i.test(
+        message
+      ) &&
+      /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(message);
+
+    return res.status(looksLikePolishDomainMessage ? 400 : 500).json({
+      error: looksLikePolishDomainMessage
+        ? message
+        : 'Nie udało się przetworzyć żądania AI. Spróbuj ponownie za chwilę.',
+    });
   }
 
   app.post('/api/ai/analyze-meal', async (req, res) => {
@@ -369,7 +401,7 @@ async function startServer() {
     try {
       const { message, history, contextSummary } = req.body ?? {};
       if (typeof message !== 'string' || !message.trim()) {
-        return res.status(400).json({ error: 'Wpisz wiadomość, aby porozmawiać z AI Coachem.' });
+        return res.status(400).json({ error: 'Wpisz wiadomość, aby porozmawiać z Trenerem AI.' });
       }
       const sanitizedHistory = Array.isArray(history)
         ? history
@@ -721,6 +753,11 @@ async function startServer() {
     }
   });
 
+  // Return JSON 404 for unknown API endpoints instead of SPA HTML
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Nie znaleziono żądanego punktu końcowego API.' });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -738,7 +775,11 @@ async function startServer() {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(DIST_INDEX_PATH)) {
+        res.status(503).send('Aplikacja nie została jeszcze zbudowana. Uruchom npm run build.');
+        return;
+      }
+      res.sendFile(DIST_INDEX_PATH);
     });
   }
 

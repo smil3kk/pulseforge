@@ -31,46 +31,90 @@ function getClient(): GoogleGenAI {
   });
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+export function isTransientGeminiError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(429|500|502|503|504)\b|RESOURCE_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|overloaded|Service Unavailable|fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|network|socket|AbortError/i.test(
+    msg
+  );
+}
+
+/**
+ * Retries transient Gemini API / network failures (429/500/503/network)
+ * silently up to `maxRetries` times (default: 2 retries = 3 total attempts)
+ * with a 1.5s delay between attempts.
+ */
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2, delayMs = 1500): Promise<T> {
   let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  const totalAttempts = Math.max(1, maxRetries + 1);
+  for (let attempt = 1; attempt <= totalAttempts; attempt++) {
     try {
       return await fn();
     } catch (error) {
       lastError = error;
-      const msg = error instanceof Error ? error.message : String(error);
-      const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('ETIMEDOUT');
-      if (!isTransient || attempt === maxAttempts) {
+      if (!isTransientGeminiError(error) || attempt === totalAttempts) {
         throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw lastError;
 }
 
 /**
- * Extracts and parses a JSON payload from Gemini output, tolerating
- * optional markdown code fences or surrounding prose.
+ * Sanitizes any AI-returned numeric field so NaN, Infinity, null, or undefined
+ * are NEVER propagated to the UI or Firestore.
  */
-function tryParseGeminiJson<T>(rawText: string): T | null {
-  const trimmed = (rawText ?? '').trim();
+export function sanitizeAiNumber(
+  value: unknown,
+  fallback = 0,
+  min = 0,
+  max = 100000,
+  decimals = 0
+): number {
+  const normalized =
+    typeof value === 'string' ? Number(value.replace(',', '.').trim()) : Number(value);
+  const finite = Number.isFinite(normalized) ? normalized : fallback;
+  const clamped = Math.max(min, Math.min(max, finite));
+  if (decimals <= 0) return Math.round(clamped);
+  const factor = 10 ** decimals;
+  return Math.round(clamped * factor) / factor;
+}
+
+/**
+ * Extracts and parses a JSON payload from Gemini output, tolerating
+ * optional markdown code fences, BOM characters, or surrounding prose.
+ */
+export function extractSafeGeminiJson<T>(rawText: string): T | null {
+  const trimmed = String(rawText ?? '')
+    .replace(/^\uFEFF/, '')
+    .trim();
   if (!trimmed) return null;
 
-  const withoutFences = trimmed
+  // Strip any markdown fenced block (even if wrapped in leading/trailing prose)
+  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fencedMatch ? fencedMatch[1] : trimmed)
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
 
   try {
-    return JSON.parse(withoutFences) as T;
+    return JSON.parse(candidate) as T;
   } catch {
-    // Attempt to extract the outermost JSON object if model wrapped JSON in prose
-    const firstBrace = withoutFences.indexOf('{');
-    const lastBrace = withoutFences.lastIndexOf('}');
+    // Attempt to extract the outermost JSON object or array if model added prose
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       try {
-        return JSON.parse(withoutFences.slice(firstBrace, lastBrace + 1)) as T;
+        return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+      } catch {
+        // Fall through to array extraction
+      }
+    }
+    const firstBracket = candidate.indexOf('[');
+    const lastBracket = candidate.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      try {
+        return JSON.parse(candidate.slice(firstBracket, lastBracket + 1)) as T;
       } catch {
         return null;
       }
@@ -80,7 +124,7 @@ function tryParseGeminiJson<T>(rawText: string): T | null {
 }
 
 function safeParseGeminiJson<T>(rawText: string, polishErrorMsg: string): T {
-  const parsed = tryParseGeminiJson<T>(rawText);
+  const parsed = extractSafeGeminiJson<T>(rawText);
   if (parsed === null || typeof parsed !== 'object') {
     throw new Error(polishErrorMsg);
   }
@@ -189,12 +233,12 @@ export async function analyzeMealWithGemini(params: {
     'Nie udało się odczytać makroskładników z odpowiedzi AI. Spróbuj ponownie lub doprecyzuj opis posiłku.'
   );
   const ingredients = (Array.isArray(parsed.ingredients) ? parsed.ingredients : []).slice(0, 30).map((item) => ({
-    name: String(item.name || 'Składnik').trim().slice(0, 80),
-    grams: Math.max(1, Math.round(Number(item.grams) || 0)),
-    calories: Math.max(0, Math.round(Number(item.calories) || 0)),
-    protein: Math.max(0, Math.round((Number(item.protein) || 0) * 10) / 10),
-    carbs: Math.max(0, Math.round((Number(item.carbs) || 0) * 10) / 10),
-    fat: Math.max(0, Math.round((Number(item.fat) || 0) * 10) / 10),
+    name: String(item?.name || 'Składnik').trim().slice(0, 80) || 'Składnik',
+    grams: sanitizeAiNumber(item?.grams, 100, 1, 5000, 0),
+    calories: sanitizeAiNumber(item?.calories, 0, 0, 5000, 0),
+    protein: sanitizeAiNumber(item?.protein, 0, 0, 400, 1),
+    carbs: sanitizeAiNumber(item?.carbs, 0, 0, 800, 1),
+    fat: sanitizeAiNumber(item?.fat, 0, 0, 400, 1),
   }));
 
   if (ingredients.length === 0) {
@@ -363,12 +407,12 @@ export async function adaptWorkoutWithGemini(params: {
     nutritionContext: String(parsed.nutritionContext || '').trim().slice(0, 400),
     sleepContext: String(parsed.sleepContext || '').trim().slice(0, 400),
     adaptedExercises: (Array.isArray(parsed.adaptedExercises) ? parsed.adaptedExercises : []).slice(0, 30).map((ex) => ({
-      name: String(ex.name || 'Ćwiczenie').trim().slice(0, 100),
-      sets: Math.max(1, Math.min(20, Math.round(Number(ex.sets) || 3))),
-      reps: String(ex.reps || '8-10').trim().slice(0, 30),
-      weightKg: Math.max(0, Math.min(500, Math.round((Number(ex.weightKg) || 0) * 2) / 2)),
-      restSec: Math.max(15, Math.min(600, Math.round(Number(ex.restSec) || 90))),
-      adjustmentNote: String(ex.adjustmentNote || 'Bez zmian').trim().slice(0, 140),
+      name: String(ex?.name || 'Ćwiczenie').trim().slice(0, 100),
+      sets: sanitizeAiNumber(ex?.sets, 3, 1, 20, 0),
+      reps: String(ex?.reps || '8-10').trim().slice(0, 30),
+      weightKg: Math.round(sanitizeAiNumber(ex?.weightKg, 0, 0, 500, 1) * 2) / 2,
+      restSec: sanitizeAiNumber(ex?.restSec, 90, 15, 600, 0),
+      adjustmentNote: String(ex?.adjustmentNote || 'Bez zmian').trim().slice(0, 140),
     })),
   };
 }
@@ -595,10 +639,10 @@ export async function parseWorkoutPlanWithGemini(params: {
           return {
             name: cleanName,
             muscleGroup: resolveImportedExerciseMuscleGroup(cleanName, ex?.muscleGroup),
-            sets: Math.max(1, Math.min(20, Math.round(Number(ex?.sets) || 3))),
+            sets: sanitizeAiNumber(ex?.sets, 3, 1, 20, 0),
             reps: String(ex?.reps || '8-12').trim().slice(0, 30) || '8-12',
-            weightKg: Math.max(0, Math.min(500, Math.round((Number(ex?.weightKg) || 0) * 2) / 2)),
-            restSec: Math.max(15, Math.min(600, Math.round(Number(ex?.restSec) || 90))),
+            weightKg: Math.round(sanitizeAiNumber(ex?.weightKg, 0, 0, 500, 1) * 2) / 2,
+            restSec: sanitizeAiNumber(ex?.restSec, 90, 15, 600, 0),
           };
         })
         .filter((ex) => ex.name.length > 0),
@@ -974,17 +1018,17 @@ export async function scanNutritionLabelWithGemini(params: {
     'Nie udało się odczytać danych z etykiety. Zrób wyraźniejsze zdjęcie tabeli makro.'
   );
 
-  const caloriesPer100g = Math.max(0, Math.min(1000, Math.round(Number(parsed.caloriesPer100g) || 0)));
-  const proteinPer100g = Math.max(0, Math.min(100, Math.round((Number(parsed.proteinPer100g) || 0) * 10) / 10));
-  const carbsPer100g = Math.max(0, Math.min(100, Math.round((Number(parsed.carbsPer100g) || 0) * 10) / 10));
-  const fatPer100g = Math.max(0, Math.min(100, Math.round((Number(parsed.fatPer100g) || 0) * 10) / 10));
+  const caloriesPer100g = sanitizeAiNumber(parsed.caloriesPer100g, 0, 0, 1000, 0);
+  const proteinPer100g = sanitizeAiNumber(parsed.proteinPer100g, 0, 0, 100, 1);
+  const carbsPer100g = sanitizeAiNumber(parsed.carbsPer100g, 0, 0, 100, 1);
+  const fatPer100g = sanitizeAiNumber(parsed.fatPer100g, 0, 0, 100, 1);
 
   const hasAnyNutrition =
     caloriesPer100g > 0 || proteinPer100g > 0 || carbsPer100g > 0 || fatPer100g > 0;
 
   if (parsed.labelDetected === false && !hasAnyNutrition) {
     throw new Error(
-      'Nie rozpoznano tabeli wartości odżywczych na zdjęciu. Zrób wyraźniejsze ujęcie tabeli na 100 g.'
+      'Nie udało się wyraźnie odczytać etykiety. Zrób bliższe zdjęcie lub wpisz szybko ręcznie.'
     );
   }
 
@@ -1044,13 +1088,28 @@ export async function suggestExerciseWeightWithGemini(params: {
       contents: prompt,
       config: {
         systemInstruction:
-          'Jesteś precyzyjnym trenerem siłowym PULSEFORGE. Zwracasz dokładnie jedno konkretne, krótkie zdanie po polsku z rekomendacją progresji ciężaru lub powtórzeń.',
+          'Jesteś precyzyjnym trenerem siłowym PULSEFORGE. Zwracasz czysty JSON z polem suggestion zawierającym dokładnie jedno konkretne, krótkie zdanie po polsku z rekomendacją progresji ciężaru lub powtórzeń.',
+        responseMimeType: 'application/json',
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            suggestion: {
+              type: Type.STRING,
+              description: 'Jedno krótkie zdanie po polsku (maks. 180 znaków) z rekomendacją ciężaru lub powtórzeń.',
+            },
+          },
+          required: ['suggestion'],
+        },
       },
     })
   );
 
-  const suggestion = (response.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 260);
+  const parsed = safeParseGeminiJson<{ suggestion?: string }>(
+    response.text ?? '',
+    'Nie udało się wygenerować sugestii ciężaru. Spróbuj ponownie.'
+  );
+  const suggestion = String(parsed.suggestion || '').trim().replace(/\s+/g, ' ').slice(0, 260);
   if (!suggestion) {
     throw new Error('Nie udało się wygenerować sugestii ciężaru.');
   }
@@ -1158,12 +1217,12 @@ export async function composeFridgeMealWithGemini(params: {
   const ingredients = (Array.isArray(parsed.ingredients) ? parsed.ingredients : [])
     .slice(0, 12)
     .map((item) => ({
-      name: String(item?.name || 'Składnik').trim().slice(0, 80),
-      grams: Math.max(1, Math.min(2000, Math.round(Number(item?.grams) || 50))),
-      calories: Math.max(0, Math.min(4000, Math.round(Number(item?.calories) || 0))),
-      protein: Math.max(0, Math.min(300, Math.round((Number(item?.protein) || 0) * 10) / 10)),
-      carbs: Math.max(0, Math.min(500, Math.round((Number(item?.carbs) || 0) * 10) / 10)),
-      fat: Math.max(0, Math.min(250, Math.round((Number(item?.fat) || 0) * 10) / 10)),
+      name: String(item?.name || 'Składnik').trim().slice(0, 80) || 'Składnik',
+      grams: sanitizeAiNumber(item?.grams, 50, 1, 2000, 0),
+      calories: sanitizeAiNumber(item?.calories, 0, 0, 4000, 0),
+      protein: sanitizeAiNumber(item?.protein, 0, 0, 300, 1),
+      carbs: sanitizeAiNumber(item?.carbs, 0, 0, 500, 1),
+      fat: sanitizeAiNumber(item?.fat, 0, 0, 250, 1),
     }));
 
   if (ingredients.length === 0) {
@@ -1741,11 +1800,11 @@ ZASADY PRZEPISU:
     .slice(0, 15)
     .map((item) => ({
       name: String(item?.name || '').trim().slice(0, 80),
-      grams: Math.max(1, Math.min(2000, Math.round(Number(item?.grams) || 50))),
-      calories: Math.max(0, Math.min(4000, Math.round(Number(item?.calories) || 0))),
-      protein: Math.max(0, Math.min(300, Math.round((Number(item?.protein) || 0) * 10) / 10)),
-      carbs: Math.max(0, Math.min(500, Math.round((Number(item?.carbs) || 0) * 10) / 10)),
-      fat: Math.max(0, Math.min(250, Math.round((Number(item?.fat) || 0) * 10) / 10)),
+      grams: sanitizeAiNumber(item?.grams, 50, 1, 2000, 0),
+      calories: sanitizeAiNumber(item?.calories, 0, 0, 4000, 0),
+      protein: sanitizeAiNumber(item?.protein, 0, 0, 300, 1),
+      carbs: sanitizeAiNumber(item?.carbs, 0, 0, 500, 1),
+      fat: sanitizeAiNumber(item?.fat, 0, 0, 250, 1),
     }))
     .filter((item) => item.name.length > 0);
 
@@ -1973,7 +2032,7 @@ export async function runAutopilotFullSyncWithGemini(params: {
   );
 
   const parsed =
-    tryParseGeminiJson<Partial<AutopilotFullSyncGeminiResult>>(response.text ?? '') ?? {};
+    extractSafeGeminiJson<Partial<AutopilotFullSyncGeminiResult>>(response.text ?? '') ?? {};
 
   // Clamp macros within ±200 kcal of verified science baseline so AI never hallucinates unsafe targets
   const clampAroundBaseline = (candidate: Partial<DualMacroTarget> | undefined, base: DualMacroTarget): DualMacroTarget => {
