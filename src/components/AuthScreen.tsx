@@ -279,7 +279,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
             <div>
               <p className="font-mono tabular-nums text-lg sm:text-xl font-bold text-[#A855F7]">
-                AI Coach
+                Trener AI
               </p>
               <p className="text-xs text-zinc-400 mt-1">Adaptacja serii, ciężaru i przerw</p>
             </div>

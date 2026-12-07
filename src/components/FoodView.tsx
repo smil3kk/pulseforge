@@ -1,16 +1,20 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
+  ArrowLeft,
   Camera,
   Check,
   ChefHat,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   Image as ImageIcon,
   Loader2,
+  Minimize2,
   Plus,
+  RefreshCw,
   ScanLine,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -21,9 +25,11 @@ import {
 import {
   analyzeMealApi,
   compressImageFile,
-  scanNutritionLabelApi,
+  isScanCancelledError,
+  SCAN_FAILED_FALLBACK_PL,
   type CompressedImage,
 } from '../services/aiApi';
+import { useBackgroundScan } from '../context/BackgroundScanContext';
 import { formatMealCountPolish } from '../utils/firestoreSanitize';
 import type {
   DailyCalorieAdjustment,
@@ -44,6 +50,11 @@ import {
 } from '../utils/calorieBalance';
 import { findFavoriteForMeal } from '../utils/foodHelpers';
 import {
+  extractRecentMeals,
+  scaleRecentMealByGrams,
+  type RecentMealQuickItem,
+} from '../utils/convenience';
+import {
   calculateMealTotals,
   calculatePortionMacrosFromPer100g,
   scaleIngredientMacros,
@@ -51,6 +62,7 @@ import {
 } from '../utils/nutrition';
 import { useVoiceRecognition } from '../hooks/useVoiceRecognition';
 import { makeSafeId } from '../utils/workout';
+import { CollapsibleSection } from './CollapsibleSection';
 import { FridgeMealModal } from './FridgeMealModal';
 import { MacroSummaryBar } from './MacroSummaryBar';
 import { QuickMacroFillPanel } from './QuickMacroFillPanel';
@@ -65,6 +77,7 @@ import {
 interface FoodViewProps {
   todayKey: string;
   dayType: DayType;
+  allMeals?: MealEntry[];
   todayMeals: MealEntry[];
   yesterdayMealsCount: number;
   favoriteMeals: FavoriteMeal[];
@@ -93,6 +106,7 @@ const MEAL_TYPES: MealType[] = ['sniadanie', 'obiad', 'kolacja', 'przekaska'];
 export const FoodView: React.FC<FoodViewProps> = ({
   todayKey,
   dayType,
+  allMeals,
   todayMeals,
   yesterdayMealsCount,
   favoriteMeals,
@@ -112,12 +126,37 @@ export const FoodView: React.FC<FoodViewProps> = ({
   onApplySurplusSpread,
   onResetCalorieAdjustments,
 }) => {
+  const {
+    jobs: bgScanJobs,
+    pendingIntent,
+    startLabelScan,
+    startMealPhotoScan,
+    cancelJob,
+    retryJob,
+    minimizeJob,
+    dismissJob,
+    consumeJob,
+    clearIntent,
+  } = useBackgroundScan();
+
+  const activeLabelJob = useMemo(
+    () => bgScanJobs.find((j) => j.kind === 'nutrition_label') || null,
+    [bgScanJobs]
+  );
+  const activeMealPhotoJob = useMemo(
+    () => bgScanJobs.find((j) => j.kind === 'meal_photo') || null,
+    [bgScanJobs]
+  );
+
   const [mealType, setMealType] = useState<MealType>('obiad');
   const [description, setDescription] = useState('');
   const [capturedImage, setCapturedImage] = useState<CompressedImage | null>(null);
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [photoScanFailed, setPhotoScanFailed] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
 
   // Editable draft returned by AI (or manual) BEFORE saving to journal
   const [draftTitle, setDraftTitle] = useState('');
@@ -126,9 +165,20 @@ export const FoodView: React.FC<FoodViewProps> = ({
   const [draftIngredients, setDraftIngredients] = useState<MealIngredient[] | null>(null);
   const [draftFromVoice, setDraftFromVoice] = useState(false);
   const draftSectionRef = useRef<HTMLElement | null>(null);
+  const labelInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const textAnalysisCtrlRef = useRef<AbortController | null>(null);
 
   // Nutrition label scanner state (per 100g + portion grams)
-  const [scanningLabel, setScanningLabel] = useState(false);
+  const labelScanStage: 'idle' | 'compressing' | 'analyzing' =
+    activeLabelJob?.status === 'compressing'
+      ? 'compressing'
+      : activeLabelJob?.status === 'scanning'
+        ? 'analyzing'
+        : 'idle';
+  const scanningLabel = labelScanStage !== 'idle';
+  const isMealPhotoScanning =
+    activeMealPhotoJob?.status === 'compressing' || activeMealPhotoJob?.status === 'scanning';
   const [labelPreviewUrl, setLabelPreviewUrl] = useState<string | null>(null);
   const [labelError, setLabelError] = useState<string | null>(null);
   const [savingLabel, setSavingLabel] = useState(false);
@@ -154,6 +204,45 @@ export const FoodView: React.FC<FoodViewProps> = ({
   );
   const [reloggingFavId, setReloggingFavId] = useState<string | null>(null);
   const [copyingYesterday, setCopyingYesterday] = useState(false);
+  const [selectedRecentItem, setSelectedRecentItem] = useState<RecentMealQuickItem | null>(null);
+  const [recentGramsInput, setRecentGramsInput] = useState('100');
+  const [savingRecent, setSavingRecent] = useState(false);
+
+  const recentMeals = useMemo(
+    () => extractRecentMeals(allMeals && allMeals.length > 0 ? allMeals : todayMeals, 8),
+    [allMeals, todayMeals]
+  );
+
+  const parsedRecentGrams = useMemo(() => {
+    const num = parseFloat(recentGramsInput.replace(',', '.').trim());
+    return Number.isFinite(num) && num > 0 ? Math.min(5000, Math.round(num)) : 0;
+  }, [recentGramsInput]);
+
+  const scaledRecentPreview = useMemo(() => {
+    if (!selectedRecentItem || parsedRecentGrams <= 0) return null;
+    return scaleRecentMealByGrams(selectedRecentItem, parsedRecentGrams, todayKey);
+  }, [selectedRecentItem, parsedRecentGrams, todayKey]);
+
+  const handleSelectRecentChip = (item: RecentMealQuickItem) => {
+    if (selectedRecentItem?.id === item.id) {
+      setSelectedRecentItem(null);
+      return;
+    }
+    setSelectedRecentItem(item);
+    setRecentGramsInput(String(item.baseGrams));
+  };
+
+  const handleQuickAddRecent = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!selectedRecentItem || !scaledRecentPreview || savingRecent) return;
+    setSavingRecent(true);
+    try {
+      await onAddMeal(scaledRecentPreview);
+      setSelectedRecentItem(null);
+    } finally {
+      setSavingRecent(false);
+    }
+  };
   const [journalNotice, setJournalNotice] = useState<string | null>(null);
 
   const showJournalNotice = (message: string) => {
@@ -225,50 +314,32 @@ export const FoodView: React.FC<FoodViewProps> = ({
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setComposerOpen(true);
     setError(null);
+    setPhotoScanFailed(false);
+    setCompressingPhoto(true);
     try {
       const compressed = await compressImageFile(file);
       setCapturedImage(compressed);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Nie udało się przetworzyć zdjęcia.');
+    } catch {
+      setPhotoScanFailed(true);
+      setError(SCAN_FAILED_FALLBACK_PL);
     } finally {
+      setCompressingPhoto(false);
       e.target.value = '';
     }
   };
 
-  const handleLabelScanSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLabelScanSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    onChangeSubTab('journal');
     setLabelError(null);
     setError(null);
-    setScanningLabel(true);
-    try {
-      const compressed = await compressImageFile(file, 1400);
-      setLabelPreviewUrl(compressed.previewUrl);
-      const scanned = await scanNutritionLabelApi({
-        imageBase64: compressed.base64,
-        imageMimeType: compressed.mimeType,
-      });
-      setLabelDraft({
-        productName: scanned.productName,
-        caloriesPer100g: scanned.caloriesPer100g,
-        proteinPer100g: scanned.proteinPer100g,
-        carbsPer100g: scanned.carbsPer100g,
-        fatPer100g: scanned.fatPer100g,
-        aiNotes: scanned.aiNotes,
-      });
-      setPortionGramsInput('100');
-    } catch (err) {
-      setLabelDraft(null);
-      setLabelError(
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się odczytać etykiety. Spróbuj zrobić wyraźniejsze zdjęcie tabeli makro.'
-      );
-    } finally {
-      setScanningLabel(false);
-      e.target.value = '';
-    }
+    setPhotoScanFailed(false);
+    setLabelDraft(null);
+    startLabelScan(file, mealType);
+    e.target.value = '';
   };
 
   const handleLabelPer100gChange = (
@@ -337,23 +408,40 @@ export const FoodView: React.FC<FoodViewProps> = ({
     triggeredByVoice = false
   ) => {
     setError(null);
+    setPhotoScanFailed(false);
 
     if (!textInput.trim() && !imageInput) {
       setError('Wpisz opis posiłku, podyktuj głosowo lub zrób zdjęcie aparatem przed analizą.');
       return;
     }
 
+    // Photo meal scans always run in the non-blocking background queue so the UI never locks
+    if (imageInput) {
+      startMealPhotoScan({
+        compressed: imageInput,
+        description: textInput.trim() || undefined,
+        mealType,
+      });
+      return;
+    }
+
+    textAnalysisCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    textAnalysisCtrlRef.current = ctrl;
+
     setAnalyzing(true);
     try {
-      const result = await analyzeMealApi({
-        description: textInput.trim() || undefined,
-        imageBase64: imageInput?.base64,
-        imageMimeType: imageInput?.mimeType,
-        mealType: MEAL_TYPE_LABELS[mealType],
-      });
+      const result = await analyzeMealApi(
+        {
+          description: textInput.trim() || undefined,
+          mealType: MEAL_TYPE_LABELS[mealType],
+        },
+        { signal: ctrl.signal, timeoutMs: 20_000, retries: 2 }
+      );
+      if (ctrl.signal.aborted) return;
       setDraftTitle(result.title);
       setDraftNotes(result.aiNotes);
-      setDraftSource(imageInput ? 'photo' : 'text');
+      setDraftSource('text');
       setDraftFromVoice(triggeredByVoice);
       setDraftIngredients(result.ingredients);
       if (triggeredByVoice) {
@@ -362,11 +450,21 @@ export const FoodView: React.FC<FoodViewProps> = ({
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Nie udało się przeanalizować posiłku.');
+      if (ctrl.signal.aborted || isScanCancelledError(err)) return;
+      setError('Nie udało się przeliczyć opisu posiłku. Doprecyzuj składniki, spróbuj ponownie lub wpisz ręcznie.');
     } finally {
+      if (textAnalysisCtrlRef.current === ctrl) {
+        textAnalysisCtrlRef.current = null;
+      }
       setAnalyzing(false);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      textAnalysisCtrlRef.current?.abort();
+    };
+  }, []);
 
   const foodVoice = useVoiceRecognition({
     lang: 'pl-PL',
@@ -386,8 +484,13 @@ export const FoodView: React.FC<FoodViewProps> = ({
     await runMealAnalysis(description, capturedImage, false);
   };
 
-  const handleStartManual = () => {
+  const handleStartManual = useCallback(() => {
+    onChangeSubTab('journal');
+    setComposerOpen(true);
     setError(null);
+    setPhotoScanFailed(false);
+    setLabelError(null);
+    setLabelDraft(null);
     setDraftTitle(description.trim().slice(0, 80) || `${MEAL_TYPE_LABELS[mealType]} (własny wpis)`);
     setDraftNotes('');
     setDraftSource('manual');
@@ -402,7 +505,60 @@ export const FoodView: React.FC<FoodViewProps> = ({
         fat: 4,
       },
     ]);
-  };
+    window.requestAnimationFrame(() => {
+      draftSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, [description, mealType, onChangeSubTab]);
+
+  // Auto-consume completed background label scans when user is viewing Jedzenie
+  useEffect(() => {
+    if (!activeLabelJob || activeLabelJob.status !== 'success' || !activeLabelJob.labelResult) return;
+    const consumed = consumeJob(activeLabelJob.id);
+    if (!consumed?.labelResult) return;
+    if (consumed.mealType) setMealType(consumed.mealType);
+    setLabelPreviewUrl(consumed.previewUrl || null);
+    setLabelError(null);
+    setLabelDraft({
+      productName: consumed.labelResult.productName,
+      caloriesPer100g: consumed.labelResult.caloriesPer100g,
+      proteinPer100g: consumed.labelResult.proteinPer100g,
+      carbsPer100g: consumed.labelResult.carbsPer100g,
+      fatPer100g: consumed.labelResult.fatPer100g,
+      aiNotes: consumed.labelResult.aiNotes,
+    });
+    setPortionGramsInput('100');
+  }, [activeLabelJob, consumeJob]);
+
+  // Auto-consume completed background meal photo scans when user is viewing Jedzenie
+  useEffect(() => {
+    if (!activeMealPhotoJob || activeMealPhotoJob.status !== 'success' || !activeMealPhotoJob.mealResult) return;
+    const consumed = consumeJob(activeMealPhotoJob.id);
+    if (!consumed?.mealResult) return;
+    if (consumed.mealType) setMealType(consumed.mealType);
+    setError(null);
+    setPhotoScanFailed(false);
+    setDraftTitle(consumed.mealResult.title);
+    setDraftNotes(consumed.mealResult.aiNotes);
+    setDraftSource('photo');
+    setDraftFromVoice(false);
+    setDraftIngredients(consumed.mealResult.ingredients);
+    window.requestAnimationFrame(() => {
+      draftSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, [activeMealPhotoJob, consumeJob]);
+
+  // Handle deep-link intents triggered from the floating BackgroundScanBanner
+  useEffect(() => {
+    if (!pendingIntent) return;
+    if (pendingIntent.kind !== 'nutrition_label' && pendingIntent.kind !== 'meal_photo') return;
+    if (pendingIntent.action === 'manual') {
+      handleStartManual();
+      clearIntent();
+    } else if (pendingIntent.action === 'open_result') {
+      onChangeSubTab('journal');
+      clearIntent();
+    }
+  }, [clearIntent, handleStartManual, onChangeSubTab, pendingIntent]);
 
   const handleGramsChange = (id: string, nextGramsStr: string) => {
     const nextGrams = parseFloat(nextGramsStr);
@@ -483,6 +639,8 @@ export const FoodView: React.FC<FoodViewProps> = ({
       setDraftNotes('');
       setDescription('');
       setCapturedImage(null);
+      setPhotoScanFailed(false);
+      setComposerOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Nie udało się zapisać posiłku.');
     } finally {
@@ -491,54 +649,60 @@ export const FoodView: React.FC<FoodViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
+    <div className="space-y-6 min-w-0">
+      {/* Hidden Safari-safe native camera/scanner inputs kept always mounted for 1-tap retries */}
+      <input
+        ref={cameraInputRef}
+        id="meal-camera-input"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleImageSelect}
+        className="sr-only"
+        aria-label="Zrób zdjęcie posiłku aparatem"
+      />
+      <input
+        ref={labelInputRef}
+        id="meal-label-scan-input"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleLabelScanSelect}
+        disabled={scanningLabel}
+        className="sr-only"
+        aria-label="Skanuj etykietę (tabela makro)"
+      />
+      <input
+        id="meal-gallery-input"
+        type="file"
+        accept="image/*"
+        onChange={handleImageSelect}
+        className="sr-only"
+        aria-label="Wybierz zdjęcie posiłku z galerii"
+      />
+
+      <div className="flex items-center justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Dziennik jedzenia AI
+            {activeSubTab === 'quick' ? 'Szybkie Dopięcie' : 'Jedzenie'}
           </h1>
-          <p className="text-sm text-zinc-400">
+          <p className="text-xs sm:text-sm text-zinc-400">
             {activeSubTab === 'quick'
-              ? 'Dopnij brakujące makro jednym kliknięciem z popularnych polskich produktów lub własnej listy.'
-              : 'Zrób zdjęcie posiłku lub opisz składniki. Możesz skorygować gramaturę i makro przed zapisaniem.'}
+              ? 'Dopnij brakujące makro jednym kliknięciem.'
+              : 'Dzisiejszy bilans makro i dziennik posiłków.'}
           </p>
         </div>
 
-        {/* Top Segmented Toggle: Dziennik | Szybkie Dopięcie */}
-        <div
-          role="tablist"
-          aria-label="Widok zakładki Jedzenie"
-          className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-black/50 border border-white/[0.09] w-full sm:w-auto sm:min-w-[300px] shrink-0"
-        >
+        {activeSubTab === 'quick' && (
           <button
             type="button"
-            role="tab"
-            aria-selected={activeSubTab === 'journal'}
             onClick={() => onChangeSubTab('journal')}
-            className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
-              activeSubTab === 'journal'
-                ? 'bg-white/[0.14] text-white shadow-sm'
-                : 'text-zinc-400 hover:text-white'
-            }`}
+            className="min-h-[42px] px-3.5 py-2 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.10] text-xs sm:text-sm font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
-            <BookOpen className="w-4 h-4 shrink-0" />
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Dziennik</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeSubTab === 'quick'}
-            onClick={() => onChangeSubTab('quick')}
-            className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-              activeSubTab === 'quick'
-                ? 'bg-white/[0.12] border border-white/[0.14] text-white'
-                : 'text-zinc-400 hover:text-white border border-transparent'
-            }`}
-          >
-            <Zap className="w-4 h-4 shrink-0 text-[var(--pf-accent)]" />
-            <span>Szybkie Dopięcie</span>
-          </button>
-        </div>
+        )}
       </div>
 
       {activeSubTab === 'quick' ? (
@@ -553,7 +717,7 @@ export const FoodView: React.FC<FoodViewProps> = ({
         />
       ) : (
         <>
-          {/* Daily Eaten vs Goal Progress Bar */}
+          {/* 1. Core Essential: Daily Eaten vs Goal Macro Bar */}
           <MacroSummaryBar
             summary={nutritionSummary}
             dayType={dayType}
@@ -566,253 +730,487 @@ export const FoodView: React.FC<FoodViewProps> = ({
             onResetCalorieAdjustments={onResetCalorieAdjustments}
           />
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: AI Input + Editable Draft Review */}
-        <div className="lg:col-span-7 space-y-5">
-          <form
-            onSubmit={handleAnalyze}
-            className="glass-card rounded-3xl p-5 space-y-4"
-          >
-            {/* Meal Type Segmented Control */}
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-black/40 border border-white/[0.07]">
-              {MEAL_TYPES.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setMealType(type)}
-                  className={`min-h-[40px] rounded-xl text-[11px] sm:text-xs font-medium transition-all whitespace-nowrap px-1 sm:px-2 truncate ${
-                    mealType === type
-                      ? 'bg-white/[0.12] text-white shadow-sm'
-                      : 'text-zinc-400 hover:text-white'
+          {/* 2. Core Essential: Single Crisp "+ Dodaj posiłek" Action Bar */}
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              aria-expanded={composerOpen}
+              onClick={() => setComposerOpen((prev) => !prev)}
+              className="pf-primary-btn flex-1 min-h-[50px] px-5 py-3 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.99]"
+            >
+              {composerOpen ? (
+                <>
+                  <ChevronUp className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Ukryj panel dodawania</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Dodaj posiłek</span>
+                </>
+              )}
+            </button>
+            <label
+              htmlFor="meal-label-scan-input"
+              className={`min-h-[50px] px-4 py-3 rounded-2xl bg-[#121216] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer select-none shrink-0 ${
+                scanningLabel ? 'opacity-65 pointer-events-none' : ''
+              }`}
+            >
+              {scanningLabel ? (
+                <>
+                  <Loader2 className="w-4 h-4 text-[#22D3EE] animate-spin shrink-0" />
+                  <span>
+                    {labelScanStage === 'compressing' ? 'Zmniejszam zdjęcie...' : 'Analizuję etykietę...'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <ScanLine className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                  <span>Etykieta</span>
+                </>
+              )}
+            </label>
+          </div>
+
+          {journalNotice && (
+            <div
+              role="status"
+              className="rounded-2xl bg-[#10B981]/12 border border-[#10B981]/30 px-4 py-3 text-xs text-[#A7F3D0]"
+            >
+              {journalNotice}
+            </div>
+          )}
+
+          {/* Compact "Ostatnie" 1-Tap Repeat Strip with Editable Grams */}
+          {recentMeals.length > 0 && (
+            <section aria-label="Ostatnio dodane posiłki" className="space-y-2.5 min-w-0">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 shrink-0 pr-0.5">
+                  <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <span>Ostatnie</span>
+                </span>
+                {recentMeals.map((item) => {
+                  const isSelected = selectedRecentItem?.id === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-expanded={isSelected}
+                      onClick={() => handleSelectRecentChip(item)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-2xl border text-xs inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+                        isSelected
+                          ? 'bg-white/[0.12] border-white/25 text-white font-semibold'
+                          : 'bg-[#121216] hover:bg-white/[0.07] border-white/10 text-zinc-200 font-medium'
+                      }`}
+                    >
+                      <span className="max-w-[150px] truncate">{item.title}</span>
+                      <span className="font-mono tabular-nums text-[11px] text-zinc-400">
+                        {item.totalCalories} kcal
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedRecentItem && (
+                <form
+                  onSubmit={(e) => void handleQuickAddRecent(e)}
+                  className="glass-card rounded-2xl p-3.5 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                        {selectedRecentItem.title}
+                      </p>
+                      {scaledRecentPreview ? (
+                        <p className="font-mono tabular-nums text-[11px] text-zinc-400 mt-0.5">
+                          <span className="text-[#FF5E3A] font-semibold">
+                            {scaledRecentPreview.totalCalories} kcal
+                          </span>{' '}
+                          · B {scaledRecentPreview.totalProtein}g · W {scaledRecentPreview.totalCarbs}g · T{' '}
+                          {scaledRecentPreview.totalFat}g
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-amber-300 mt-0.5">
+                          Wpisz gramaturę większą niż 0 g
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecentItem(null)}
+                      aria-label="Zamknij szybkie dodawanie z ostatnich"
+                      className="w-8 h-8 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center shrink-0"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="recent-meal-grams" className="sr-only">
+                      Gramatura posiłku (g)
+                    </label>
+                    <div className="flex items-center gap-1.5 bg-[#09090B] border border-white/15 rounded-xl px-3 min-h-[42px] w-28 shrink-0">
+                      <input
+                        id="recent-meal-grams"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={5000}
+                        value={recentGramsInput}
+                        onChange={(e) => setRecentGramsInput(e.target.value)}
+                        className="w-full bg-transparent font-mono tabular-nums text-sm font-semibold text-white text-center focus:outline-none"
+                      />
+                      <span className="text-xs text-zinc-400 shrink-0">g</span>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={savingRecent || !scaledRecentPreview}
+                      className="pf-primary-btn flex-1 min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-45 whitespace-nowrap"
+                    >
+                      {savingRecent ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{savingRecent ? 'Dodawanie...' : 'Dodaj'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </section>
+          )}
+
+          {/* Collapsible Clean Meal Composer (opens on "+ Dodaj posiłek" or scan) */}
+          {composerOpen && (
+            <form
+              onSubmit={handleAnalyze}
+              className="glass-card rounded-3xl p-5 sm:p-6 space-y-5"
+            >
+              {/* Meal Type Segmented Control */}
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-black/40 border border-white/[0.07]">
+                {MEAL_TYPES.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => setMealType(type)}
+                    className={`min-h-[40px] rounded-xl text-[11px] sm:text-xs font-medium transition-all whitespace-nowrap px-1 sm:px-2 truncate ${
+                      mealType === type
+                        ? 'bg-white/[0.12] text-white shadow-sm'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {MEAL_TYPE_LABELS[type]}
+                  </button>
+                ))}
+              </div>
+
+              {/* Clean Camera / Label / Gallery Triggers */}
+              <div className="grid grid-cols-3 gap-2">
+                <label
+                  htmlFor="meal-camera-input"
+                  className="min-h-[46px] px-2.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-100 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer select-none"
+                >
+                  <Camera className="w-4 h-4 text-zinc-300 shrink-0" />
+                  <span>Aparat</span>
+                </label>
+                <label
+                  htmlFor="meal-label-scan-input"
+                  className={`min-h-[46px] px-2.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-100 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer select-none ${
+                    scanningLabel ? 'opacity-65 pointer-events-none' : ''
                   }`}
                 >
-                  {MEAL_TYPE_LABELS[type]}
-                </button>
-              ))}
-            </div>
-
-            {/* Native Safari-safe Camera, Nutrition Label Scanner & Gallery Triggers */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                id="meal-camera-input"
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleImageSelect}
-                className="sr-only"
-                aria-label="Zrób zdjęcie posiłku aparatem"
-              />
-              <input
-                id="meal-label-scan-input"
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleLabelScanSelect}
-                disabled={scanningLabel}
-                className="sr-only"
-                aria-label="Skanuj etykietę (tabela makro)"
-              />
-              <input
-                id="meal-gallery-input"
-                type="file"
-                accept="image/*"
-                onChange={handleImageSelect}
-                className="sr-only"
-                aria-label="Wybierz zdjęcie posiłku z galerii"
-              />
-              <label
-                htmlFor="meal-camera-input"
-                className="flex-1 min-w-[130px] min-h-[46px] px-3.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer select-none"
-              >
-                <Camera className="w-4 h-4 text-zinc-300 shrink-0" />
-                <span>Zrób zdjęcie</span>
-              </label>
-              <label
-                htmlFor="meal-label-scan-input"
-                className={`w-full sm:w-auto sm:flex-[1.5] min-h-[46px] px-3.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer select-none ${
-                  scanningLabel ? 'opacity-65 pointer-events-none' : ''
-                }`}
-              >
-                {scanningLabel ? (
-                  <>
-                    <Loader2 className="w-4 h-4 text-[var(--pf-accent)] animate-spin shrink-0" />
-                    <span>Skanowanie etykiety...</span>
-                  </>
-                ) : (
-                  <>
-                    <ScanLine className="w-4 h-4 text-zinc-300 shrink-0" />
-                    <span>Skanuj etykietę (tabela makro)</span>
-                  </>
-                )}
-              </label>
-              <label
-                htmlFor="meal-gallery-input"
-                className="flex-1 min-w-[120px] min-h-[46px] px-3.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer select-none"
-              >
-                <ImageIcon className="w-4 h-4 text-zinc-300 shrink-0" />
-                <span>Z galerii</span>
-              </label>
-              <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setFridgeModalOpen(true)}
-                  className="w-full min-h-[46px] px-4 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap active:scale-[0.99]"
-                >
-                  <ChefHat className="w-4 h-4 text-zinc-300 shrink-0" />
-                  <span>Złóż posiłek z lodówki (AI)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickRecipeModalOpen(true)}
-                  className="w-full min-h-[46px] px-4 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap active:scale-[0.99]"
-                >
-                  <UtensilsCrossed className="w-4 h-4 text-zinc-300 shrink-0" />
-                  <span>Szybki Przepis (AI)</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Image Preview */}
-            {capturedImage && (
-              <div className="relative rounded-2xl overflow-hidden border border-white/[0.10] bg-[#09090B]">
-                <img
-                  src={capturedImage.previewUrl}
-                  alt="Podgląd zdjęcia posiłku"
-                  className="w-full max-h-56 object-cover"
-                />
-                <button
-                  type="button"
-                  onClick={() => setCapturedImage(null)}
-                  aria-label="Usuń wybrane zdjęcie posiłku"
-                  className="absolute top-2.5 right-2.5 min-h-[38px] min-w-[38px] rounded-full bg-black/75 backdrop-blur-md text-white flex items-center justify-center hover:bg-black"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {/* Text & Voice Meal Description */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="meal-description" className="block text-xs font-medium text-zinc-300">
-                  Opis posiłku (tekstowo lub głosowo)
+                  <ScanLine className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                  <span>Etykieta</span>
                 </label>
-                <VoiceMicButton
+                <label
+                  htmlFor="meal-gallery-input"
+                  className="min-h-[46px] px-2.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer select-none"
+                >
+                  <ImageIcon className="w-4 h-4 text-zinc-300 shrink-0" />
+                  <span>Galeria</span>
+                </label>
+              </div>
+
+              {compressingPhoto && (
+                <div className="rounded-2xl bg-white/[0.04] border border-white/[0.08] px-4 py-3 flex items-center gap-2.5 text-xs text-zinc-200">
+                  <Loader2 className="w-4 h-4 text-[#22D3EE] animate-spin shrink-0" />
+                  <span>Zmniejszam zdjęcie...</span>
+                </div>
+              )}
+
+              {/* Image Preview */}
+              {capturedImage && !compressingPhoto && (
+                <div className="relative rounded-2xl overflow-hidden border border-white/[0.10] bg-[#09090B]">
+                  <img
+                    src={capturedImage.previewUrl}
+                    alt="Podgląd zdjęcia posiłku"
+                    className="w-full max-h-56 object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCapturedImage(null);
+                      setPhotoScanFailed(false);
+                    }}
+                    aria-label="Usuń wybrane zdjęcie posiłku"
+                    className="absolute top-2.5 right-2.5 min-h-[38px] min-w-[38px] rounded-full bg-black/75 backdrop-blur-md text-white flex items-center justify-center hover:bg-black"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Text & Voice Meal Description */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="meal-description" className="block text-xs font-medium text-zinc-300">
+                    Opis posiłku (tekst lub głos)
+                  </label>
+                  <VoiceMicButton
+                    listening={foodVoice.listening}
+                    supported={foodVoice.supported}
+                    disabled={analyzing}
+                    size="compact"
+                    label="Głosowo"
+                    listeningLabel="Słucham..."
+                    ariaLabel="Szybki wpis głosowy posiłku po polsku"
+                    title="Podyktuj posiłek po polsku"
+                    onClick={() => {
+                      setError(null);
+                      setPhotoScanFailed(false);
+                      foodVoice.toggleListening();
+                    }}
+                  />
+                </div>
+
+                <VoiceListeningIndicator
                   listening={foodVoice.listening}
-                  supported={foodVoice.supported}
-                  disabled={analyzing}
-                  size="compact"
-                  label="Szybki wpis głosowy"
-                  listeningLabel="Słucham..."
-                  ariaLabel="Szybki wpis głosowy posiłku po polsku"
-                  title="Podyktuj posiłek po polsku — Gemini automatycznie policzy makro"
-                  onClick={() => {
-                    setError(null);
-                    foodVoice.toggleListening();
-                  }}
+                  interimTranscript={foodVoice.interimTranscript}
+                  hintPolish='Powiedz np. „200 g kurczaka z air fryera, 100 g ryżu i łyżka oliwy”'
+                  onStop={foodVoice.stopListening}
+                  onCancel={foodVoice.cancelListening}
+                />
+
+                <VoiceErrorNotice
+                  message={foodVoice.error}
+                  onDismiss={foodVoice.clearError}
+                />
+
+                <textarea
+                  id="meal-description"
+                  rows={2}
+                  maxLength={1000}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder='np. "200g kurczaka, 100g ryżu i łyżka oliwy"'
+                  className="w-full rounded-2xl bg-black/40 border border-white/[0.10] p-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#FF5E3A]/70 resize-none"
                 />
               </div>
 
-              <VoiceListeningIndicator
-                listening={foodVoice.listening}
-                interimTranscript={foodVoice.interimTranscript}
-                hintPolish='Powiedz np. „200 g kurczaka z air fryera, 100 g ryżu i łyżka oliwy”'
-                onStop={foodVoice.stopListening}
-                onCancel={foodVoice.cancelListening}
-              />
-
-              <VoiceErrorNotice
-                message={foodVoice.error}
-                onDismiss={foodVoice.clearError}
-              />
-
-              <textarea
-                id="meal-description"
-                rows={3}
-                maxLength={1000}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder='np. "200g kurczaka z air fryera, 100g ryżu i łyżka oliwy"'
-                className="w-full rounded-2xl bg-black/40 border border-white/[0.10] p-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#FF5E3A]/70 resize-none"
-              />
-            </div>
-
-            {error && (
-              <div role="alert" className="rounded-2xl bg-[#FF5E3A]/10 border border-[#FF5E3A]/30 px-4 py-3 text-xs text-[#FF8C73]">
-                {error}
-              </div>
-            )}
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="submit"
-                disabled={analyzing}
-                className="pf-primary-btn flex-1 min-h-[48px] px-4 py-2.5 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap"
-              >
-                {analyzing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Gemini analizuje posiłek...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    <span>Analizuj przez AI</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleStartManual}
-                className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-sm font-medium text-zinc-200 transition-colors whitespace-nowrap"
-              >
-                Wpisz ręcznie
-              </button>
-            </div>
-          </form>
-
-          {/* Nutrition Label Scanner Loading / Error / Editable Preview Card */}
-          {(scanningLabel || labelError || (labelDraft && labelPortionMacros)) && (
-            <section
-              aria-label="Podgląd zeskanowanej etykiety"
-              className="glass-card rounded-3xl border-[#22D3EE]/40 p-5 space-y-4"
-            >
-              {scanningLabel && (
-                <div className="flex items-center gap-3.5 py-2">
-                  {labelPreviewUrl ? (
-                    <img
-                      src={labelPreviewUrl}
-                      alt="Podgląd skanowanej etykiety"
-                      className="w-14 h-14 rounded-2xl object-cover border border-white/[0.12] shrink-0"
-                    />
-                  ) : (
-                    <div className="w-14 h-14 rounded-2xl bg-[#22D3EE]/12 border border-[#22D3EE]/35 flex items-center justify-center shrink-0">
-                      <ScanLine className="w-6 h-6 text-[#22D3EE]" aria-hidden="true" />
-                    </div>
-                  )}
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                      <Loader2 className="w-4 h-4 text-[#22D3EE] animate-spin shrink-0" />
-                      <span>Gemini odczytuje tabelę wartości odżywczych...</span>
-                    </div>
-                    <p className="text-xs text-zinc-400">
-                      Wyodrębniam nazwę produktu oraz kcal, białko, węglowodany i tłuszcze na 100 g.
-                    </p>
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[#16141A] border border-amber-500/30 p-4 space-y-3"
+                >
+                  <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">{error}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        if (photoScanFailed && !capturedImage) {
+                          cameraInputRef.current?.click();
+                        } else {
+                          void runMealAnalysis(description, capturedImage, false);
+                        }
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Spróbuj ponownie</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartManual}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.10] border border-white/[0.10] text-xs font-medium text-zinc-200 transition-colors"
+                    >
+                      Wpisz ręcznie
+                    </button>
                   </div>
                 </div>
               )}
 
-              {labelError && !scanningLabel && (
-                <div role="alert" className="rounded-2xl bg-[#FF5E3A]/10 border border-[#FF5E3A]/35 px-4 py-3 flex items-start justify-between gap-3">
-                  <p className="text-xs text-[#FF8C73] leading-relaxed">{labelError}</p>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="submit"
+                  disabled={analyzing || compressingPhoto || isMealPhotoScanning}
+                  className="pf-primary-btn flex-1 min-h-[48px] px-4 py-2.5 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap"
+                >
+                  {analyzing || isMealPhotoScanning ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>
+                        {isMealPhotoScanning
+                          ? 'Analizuję zdjęcie w tle...'
+                          : 'Analizuję posiłek...'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>Analizuj przez AI</span>
+                    </>
+                  )}
+                </button>
+                {(analyzing || isMealPhotoScanning) ? (
+                  <div className="flex items-center gap-2">
+                    {isMealPhotoScanning && activeMealPhotoJob && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          minimizeJob(activeMealPhotoJob.id, true);
+                          setComposerOpen(false);
+                        }}
+                        className="flex-1 min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-xs font-medium text-zinc-200 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Tylko w tle</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isMealPhotoScanning && activeMealPhotoJob) {
+                          cancelJob(activeMealPhotoJob.id);
+                        } else {
+                          textAnalysisCtrlRef.current?.abort();
+                        }
+                      }}
+                      className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-red-500/12 hover:bg-red-500/20 border border-red-500/30 text-xs font-semibold text-red-200 transition-colors whitespace-nowrap"
+                    >
+                      Anuluj
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => setLabelError(null)}
-                    aria-label="Zamknij komunikat błędu etykiety"
-                    className="text-zinc-400 hover:text-white shrink-0"
+                    onClick={handleStartManual}
+                    className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-sm font-medium text-zinc-200 transition-colors whitespace-nowrap"
                   >
-                    <X className="w-4 h-4" />
+                    Wpisz ręcznie
                   </button>
+                )}
+              </div>
+            </form>
+          )}
+
+          {/* Nutrition Label Scanner Loading / Friendly Fallback / Editable Preview Card */}
+          {(scanningLabel ||
+            activeLabelJob?.status === 'error' ||
+            labelError ||
+            (labelDraft && labelPortionMacros)) && (
+            <section
+              aria-label="Podgląd zeskanowanej etykiety"
+              className="glass-card rounded-3xl border-[#22D3EE]/35 p-5 space-y-4"
+            >
+              {scanningLabel && activeLabelJob && (
+                <div className="space-y-3 py-1">
+                  <div className="flex items-center gap-3.5">
+                    {activeLabelJob.previewUrl || labelPreviewUrl ? (
+                      <img
+                        src={activeLabelJob.previewUrl || labelPreviewUrl || ''}
+                        alt="Podgląd skanowanej etykiety"
+                        className="w-14 h-14 rounded-2xl object-cover border border-white/[0.12] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-2xl bg-[#22D3EE]/12 border border-[#22D3EE]/30 flex items-center justify-center shrink-0">
+                        <ScanLine className="w-6 h-6 text-[#22D3EE]" aria-hidden="true" />
+                      </div>
+                    )}
+                    <div className="min-w-0 space-y-1 flex-1">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                        <Loader2 className="w-4 h-4 text-[#22D3EE] animate-spin shrink-0" />
+                        <span>
+                          {labelScanStage === 'compressing'
+                            ? 'Zmniejszam zdjęcie...'
+                            : 'Skanuję etykietę w tle...'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-400">
+                        Możesz swobodnie przeglądać inne zakładki — dam znać, gdy etykieta będzie gotowa.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => minimizeJob(activeLabelJob.id, true)}
+                      className="min-h-[36px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Tylko w tle</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cancelJob(activeLabelJob.id)}
+                      className="min-h-[36px] px-3 rounded-xl bg-white/[0.04] hover:bg-red-500/15 border border-white/[0.08] text-xs font-medium text-zinc-300 hover:text-red-200"
+                    >
+                      Anuluj
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(activeLabelJob?.status === 'error' || labelError) && !scanningLabel && (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[#16141A] border border-amber-500/30 p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                      {labelError || activeLabelJob?.errorMessage || SCAN_FAILED_FALLBACK_PL}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLabelError(null);
+                        if (activeLabelJob) dismissJob(activeLabelJob.id);
+                      }}
+                      aria-label="Zamknij komunikat błędu etykiety"
+                      className="text-zinc-400 hover:text-white shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLabelError(null);
+                        if (activeLabelJob?.compressed) {
+                          retryJob(activeLabelJob.id);
+                        } else {
+                          labelInputRef.current?.click();
+                        }
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Spróbuj ponownie</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeLabelJob) dismissJob(activeLabelJob.id);
+                        handleStartManual();
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.10] border border-white/[0.10] text-xs font-medium text-zinc-200 transition-colors"
+                    >
+                      Wpisz ręcznie
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1180,152 +1578,25 @@ export const FoodView: React.FC<FoodViewProps> = ({
               </div>
             </section>
           )}
-        </div>
 
-        {/* Right Column: Today's Logged Meals */}
-        <section className="lg:col-span-5 glass-card rounded-3xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-white">Dziennik dnia · {todayKey}</h2>
-            <span className="font-mono tabular-nums text-xs text-zinc-400">
-              {todayMeals.length} poz.
-            </span>
-          </div>
-
-          {/* Quick Journal Actions: Ulubione + Skopiuj wczorajsze posiłki */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-expanded={favoritesOpen}
-              onClick={() => setFavoritesOpen((prev) => !prev)}
-              className={`flex-auto min-h-[42px] px-3.5 py-2 rounded-2xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-                favoritesOpen
-                  ? 'bg-[#F59E0B]/20 border-[#F59E0B]/55 text-[#FDE68A]'
-                  : 'bg-white/[0.05] hover:bg-white/[0.10] border-white/[0.10] text-zinc-200'
-              }`}
-            >
-              <Star
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  favoritesOpen || favoriteMeals.length > 0
-                    ? 'text-[#F59E0B] fill-[#F59E0B]'
-                    : 'text-zinc-400'
-                }`}
-              />
-              <span>
-                Ulubione{favoriteMeals.length > 0 ? ` (${favoriteMeals.length})` : ''}
+          {/* 3. Core Essential: Today's Logged Meals (calm & spacious) */}
+          <section className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-white">Dzisiejsze posiłki</h2>
+              <span className="font-mono tabular-nums text-xs text-zinc-400">
+                {todayMeals.length} poz.
               </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={copyingYesterday}
-              onClick={() => void handleCopyYesterday()}
-              className="flex-auto min-h-[42px] px-3.5 py-2 rounded-2xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.10] text-xs font-semibold text-zinc-200 flex items-center justify-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-50"
-            >
-              {copyingYesterday ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#06B6D4] shrink-0" />
-              ) : (
-                <Copy className="w-3.5 h-3.5 text-[#06B6D4] shrink-0" />
-              )}
-              <span>
-                Skopiuj wczorajsze posiłki
-                {yesterdayMealsCount > 0 ? ` (${yesterdayMealsCount})` : ''}
-              </span>
-            </button>
-          </div>
-
-          {journalNotice && (
-            <div
-              role="status"
-              className="rounded-2xl bg-[#10B981]/12 border border-[#10B981]/30 px-3.5 py-2.5 text-xs text-[#A7F3D0]"
-            >
-              {journalNotice}
             </div>
-          )}
 
-          {/* Favorites Panel for One-Tap Re-Logging */}
-          {favoritesOpen && (
-            <div
-              aria-label="Ulubione posiłki"
-              className="rounded-2xl bg-black/45 border border-[#F59E0B]/30 p-3.5 space-y-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-[#FDE68A] flex items-center gap-1.5">
-                  <Star className="w-3.5 h-3.5 text-[#F59E0B] fill-[#F59E0B]" />
-                  <span>Zapisane ulubione posiłki</span>
+            {todayMeals.length === 0 ? (
+              <div className="py-8 text-center space-y-2">
+                <p className="text-sm font-medium text-zinc-200">Brak posiłków dzisiaj</p>
+                <p className="text-xs text-zinc-400 max-w-xs mx-auto">
+                  Kliknij „Dodaj posiłek” powyżej lub zeskanuj etykietę produktu.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setFavoritesOpen(false)}
-                  aria-label="Zamknij listę ulubionych"
-                  className="text-zinc-400 hover:text-white"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
               </div>
-
-              {favoriteMeals.length === 0 ? (
-                <p className="text-xs text-zinc-400 leading-relaxed py-2">
-                  Brak ulubionych posiłków. Kliknij ikonę gwiazdki przy zapisanym posiłku poniżej, aby dodać go do Ulubionych.
-                </p>
-              ) : (
-                <ul className="divide-y divide-white/[0.06]">
-                  {favoriteMeals.map((fav) => {
-                    const isRelogging = reloggingFavId === fav.id;
-                    return (
-                      <li
-                        key={fav.id}
-                        data-testid={`favorite-meal-${fav.id}`}
-                        className="py-2.5 flex items-center justify-between gap-2.5"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-white truncate">
-                            {fav.title}
-                          </p>
-                          <p className="text-[11px] font-mono tabular-nums text-zinc-400">
-                            <span className="text-[#FF5E3A]">{fav.totalCalories} kcal</span> · B{' '}
-                            {fav.totalProtein}g · W {fav.totalCarbs}g · T {fav.totalFat}g
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isRelogging}
-                            onClick={() => void handleRelogFavorite(fav)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 border border-[#F59E0B]/45 text-xs font-semibold text-[#FDE68A] inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-50"
-                          >
-                            {isRelogging ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Plus className="w-3.5 h-3.5" />
-                            )}
-                            <span>Dodaj</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDeleteFavoriteMeal(fav.id)}
-                            aria-label={`Usuń ${fav.title} z ulubionych`}
-                            className="min-h-[36px] min-w-[36px] rounded-xl text-zinc-500 hover:text-red-300 hover:bg-red-500/10 flex items-center justify-center transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          )}
-
-          {todayMeals.length === 0 ? (
-            <div className="py-10 text-center space-y-2">
-              <p className="text-sm font-medium text-zinc-200">Dziennik jest jeszcze pusty</p>
-              <p className="text-xs text-zinc-400 max-w-xs mx-auto">
-                Dodaj pierwszy posiłek zdjęciem lub opisem, albo użyj Ulubionych lub wczorajszych posiłków.
-              </p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-white/[0.07]">
+            ) : (
+              <ul className="divide-y divide-white/[0.07]">
               {todayMeals.map((meal) => {
                 const isExpanded = expandedMealId === meal.id;
                 const isStarred = Boolean(findFavoriteForMeal(favoriteMeals, meal));
@@ -1419,10 +1690,168 @@ export const FoodView: React.FC<FoodViewProps> = ({
                   </li>
                 );
               })}
-            </ul>
-          )}
-        </section>
-      </div>
+              </ul>
+            )}
+          </section>
+
+          {/* Progressive Disclosure: Secondary & AI Nutrition Tools */}
+          <CollapsibleSection
+            title="Więcej opcji"
+            subtitle="Szybkie Dopięcie, przepisy AI, ulubione, kopia z wczoraj"
+            icon={<SlidersHorizontal className="w-4 h-4" />}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => onChangeSubTab('quick')}
+                className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-semibold text-white flex items-center justify-center gap-2 transition-colors"
+              >
+                <Zap className="w-4 h-4 text-[var(--pf-accent)] shrink-0" />
+                <span>Szybkie Dopięcie makro</span>
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={favoritesOpen}
+                onClick={() => setFavoritesOpen((prev) => !prev)}
+                className={`min-h-[46px] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border flex items-center justify-center gap-2 transition-colors ${
+                  favoritesOpen
+                    ? 'bg-white/[0.09] border-white/20 text-white'
+                    : 'bg-[#0E0E12] hover:bg-white/[0.07] border-white/10 text-zinc-100'
+                }`}
+              >
+                <Star
+                  className={`w-4 h-4 shrink-0 ${
+                    favoritesOpen || favoriteMeals.length > 0
+                      ? 'text-[#F59E0B] fill-[#F59E0B]'
+                      : 'text-zinc-400'
+                  }`}
+                />
+                <span>
+                  Ulubione posiłki{favoriteMeals.length > 0 ? ` (${favoriteMeals.length})` : ''}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={copyingYesterday}
+                onClick={() => void handleCopyYesterday()}
+                className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+              >
+                {copyingYesterday ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#06B6D4] shrink-0" />
+                ) : (
+                  <Copy className="w-4 h-4 text-zinc-300 shrink-0" />
+                )}
+                <span>
+                  Skopiuj wczorajsze{yesterdayMealsCount > 0 ? ` (${yesterdayMealsCount})` : ''}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFridgeModalOpen(true)}
+                className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors"
+              >
+                <ChefHat className="w-4 h-4 text-zinc-300 shrink-0" />
+                <span>Złóż posiłek z lodówki (AI)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQuickRecipeModalOpen(true)}
+                className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors"
+              >
+                <UtensilsCrossed className="w-4 h-4 text-zinc-300 shrink-0" />
+                <span>Szybki Przepis (AI)</span>
+              </button>
+
+              {onApplySurplusSpread && onResetCalorieAdjustments && (
+                <button
+                  type="button"
+                  onClick={() => setSurplusModalOpen(true)}
+                  className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Rozłóż nadwyżkę kalorii</span>
+                </button>
+              )}
+            </div>
+
+            {favoritesOpen && (
+              <div
+                aria-label="Ulubione posiłki"
+                className="rounded-2xl bg-black/45 border border-[#F59E0B]/30 p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#FDE68A] flex items-center gap-1.5">
+                    <Star className="w-3.5 h-3.5 text-[#F59E0B] fill-[#F59E0B]" />
+                    <span>Zapisane ulubione posiłki</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFavoritesOpen(false)}
+                    aria-label="Zamknij listę ulubionych"
+                    className="text-zinc-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {favoriteMeals.length === 0 ? (
+                  <p className="text-xs text-zinc-400 leading-relaxed py-2">
+                    Brak ulubionych posiłków. Kliknij gwiazdkę przy zapisanym posiłku powyżej, aby dodać go do Ulubionych.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-white/[0.06]">
+                    {favoriteMeals.map((fav) => {
+                      const isRelogging = reloggingFavId === fav.id;
+                      return (
+                        <li
+                          key={fav.id}
+                          data-testid={`favorite-meal-${fav.id}`}
+                          className="py-2.5 flex items-center justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {fav.title}
+                            </p>
+                            <p className="text-[11px] font-mono tabular-nums text-zinc-400">
+                              <span className="text-[#FF5E3A]">{fav.totalCalories} kcal</span> · B{' '}
+                              {fav.totalProtein}g · W {fav.totalCarbs}g · T {fav.totalFat}g
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isRelogging}
+                              onClick={() => void handleRelogFavorite(fav)}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 border border-[#F59E0B]/45 text-xs font-semibold text-[#FDE68A] inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-50"
+                            >
+                              {isRelogging ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
+                              <span>Dodaj</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteFavoriteMeal(fav.id)}
+                              aria-label={`Usuń ${fav.title} z ulubionych`}
+                              className="min-h-[36px] min-w-[36px] rounded-xl text-zinc-500 hover:text-red-300 hover:bg-red-500/10 flex items-center justify-center transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+          </CollapsibleSection>
 
       <FridgeMealModal
         open={fridgeModalOpen}

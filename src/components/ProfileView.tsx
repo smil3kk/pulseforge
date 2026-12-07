@@ -6,7 +6,11 @@ import {
   Footprints,
   Loader2,
   LogOut,
+  Palette,
   Save,
+  Scale,
+  Shield,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
 } from 'lucide-react';
@@ -32,6 +36,7 @@ import {
 import type { ScienceMacroPlan } from '../utils/autopilot';
 import { normalizeNeonTheme } from '../utils/neonTheme';
 import { AutopilotToggleCard } from './AutopilotToggleCard';
+import { CollapsibleSection } from './CollapsibleSection';
 import { NeonThemeSwitcherCard } from './NeonThemeSwitcherCard';
 import { PWAInstallBanner } from './PWAInstallBanner';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -285,20 +290,58 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-1">
+    <div className="space-y-6 min-w-0">
+      <div className="space-y-0.5">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
           Profil i cele
         </h1>
-        <p className="text-sm text-zinc-400">
-          Wpisz swoje parametry fizyczne, śledź poranną wagę i progres PR, oraz wylicz makro przez AI (Gemini).
+        <p className="text-xs sm:text-sm text-zinc-400">
+          Podsumowanie celów, Autopilot AI i ustawienia konta.
         </p>
       </div>
 
-      {/* Dismissible PWA Install Banner (Android Chrome prompt / 1-line iOS Safari tip) */}
-      <PWAInstallBanner />
+      {/* 1. Core Essential: Calm Account & Daily Targets Overview */}
+      <section className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="text-lg sm:text-xl font-bold text-white truncate">{profile.displayName}</h2>
+          <p className="text-xs text-zinc-400">
+            {PRIMARY_GOAL_LABELS[profile.primaryGoal]} · {profile.weightKg} kg · {profile.heightCm} cm
+          </p>
+        </div>
 
-      {/* Master Switch Card: Tryb Autopilot AI (Auto-przeliczanie) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="rounded-2xl bg-[#0E0E12] border border-white/[0.08] p-4 space-y-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-zinc-400">Dzień Treningowy</p>
+              <span className="w-2 h-2 rounded-full bg-[var(--pf-accent)] shrink-0" aria-hidden="true" />
+            </div>
+            <p className="font-mono tabular-nums text-lg font-bold text-white whitespace-nowrap">
+              {trainingMacros.calories} kcal
+            </p>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-xs text-zinc-400">
+              <span className="whitespace-nowrap">B {trainingMacros.protein}g</span>
+              <span className="whitespace-nowrap">W {trainingMacros.carbs}g</span>
+              <span className="whitespace-nowrap">T {trainingMacros.fat}g</span>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[#0E0E12] border border-white/[0.08] p-4 space-y-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-zinc-400">Dzień Nietreningowy</p>
+              <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" aria-hidden="true" />
+            </div>
+            <p className="font-mono tabular-nums text-lg font-bold text-white whitespace-nowrap">
+              {restMacros.calories} kcal
+            </p>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-xs text-zinc-400">
+              <span className="whitespace-nowrap">B {restMacros.protein}g</span>
+              <span className="whitespace-nowrap">W {restMacros.carbs}g</span>
+              <span className="whitespace-nowrap">T {restMacros.fat}g</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Core Essential: Master Switch Card: Tryb Autopilot AI */}
       <AutopilotToggleCard
         profile={profile}
         scienceMacroPlan={scienceMacroPlan}
@@ -309,26 +352,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         onRunAutopilotSync={onRunAutopilotSync}
       />
 
-      {/* Weight Log & Progress Charts Glassmorphism Card */}
-      <WeightProgressCard
-        todayKey={todayKey}
-        currentProfileWeightKg={profile.weightKg}
-        primaryGoal={profile.primaryGoal}
-        weightLogs={weightLogs}
-        exerciseStats={exerciseStats}
-        onLogTodayWeight={onLogTodayWeight}
-      />
+      {/* Progressive Disclosure 1: Weight Log & PR Progress */}
+      <CollapsibleSection
+        title="Waga poranna i progres PR"
+        subtitle="Wykres wagi 30 dni, średnia 7-dniowa i rekordy siłowe"
+        icon={<Scale className="w-4 h-4" />}
+        contentClassName="pt-3"
+      >
+        <WeightProgressCard
+          todayKey={todayKey}
+          currentProfileWeightKg={profile.weightKg}
+          primaryGoal={profile.primaryGoal}
+          weightLogs={weightLogs}
+          exerciseStats={exerciseStats}
+          onLogTodayWeight={onLogTodayWeight}
+        />
+      </CollapsibleSection>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Physical Parameters & AI Macro Calculator Card */}
-        <form
-          onSubmit={handleSubmit}
-          className="lg:col-span-7 glass-card rounded-3xl p-5 sm:p-6 space-y-5"
-        >
+      {/* Progressive Disclosure 2: Physical Parameters, AI Calculator & Dual Macro Targets */}
+      <CollapsibleSection
+        title="Parametry fizyczne i cele makro"
+        subtitle="Wiek, waga, kroki, sen, kalkulator Gemini i ręczna edycja makro"
+        icon={<SlidersHorizontal className="w-4 h-4" />}
+        contentClassName="pt-3"
+      >
+        <form onSubmit={handleSubmit} className="space-y-5">
           <div className="space-y-1">
-            <h2 className="text-lg font-bold text-white">Twoje parametry i cele</h2>
+            <h3 className="text-base font-bold text-white">Twoje parametry i cele</h3>
             <p className="text-xs text-zinc-400">
-              Dane zapisują się automatycznie na Twoim koncie i służą do personalizacji kalorii oraz kroków.
+              Dane zapisują się na Twoim koncie i służą do personalizacji kalorii oraz kroków.
             </p>
           </div>
 
@@ -834,74 +886,86 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <span>{saving ? 'Zapisywanie...' : 'Zapisz cele'}</span>
           </button>
         </form>
+      </CollapsibleSection>
 
-        {/* Right Column: Neon Theme Switcher, PWA & Account Info */}
-        <div className="lg:col-span-5 space-y-5">
-          <NeonThemeSwitcherCard
-            currentTheme={normalizeNeonTheme(profile.neonTheme)}
-            onSelectTheme={onUpdateNeonTheme}
-          />
+      {/* Progressive Disclosure 3: Theme & PWA */}
+      <CollapsibleSection
+        title="Wygląd i aplikacja na telefon (PWA)"
+        subtitle="Motyw kolorystyczny i instalacja na ekranie głównym"
+        icon={<Palette className="w-4 h-4" />}
+        contentClassName="space-y-4 pt-3"
+      >
+        <NeonThemeSwitcherCard
+          currentTheme={normalizeNeonTheme(profile.neonTheme)}
+          onSelectTheme={onUpdateNeonTheme}
+        />
 
-          <section className="glass-card rounded-3xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-white">Aplikacja PWA (Android i iOS)</h2>
-                <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                  Dodaj PULSEFORGE do ekranu głównego w Chrome lub Safari, aby korzystać z trybu pełnoekranowego i szybkiego aparatu.
-                </p>
-              </div>
-              <Smartphone className="w-5 h-5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+        <PWAInstallBanner />
+
+        <div className="rounded-2xl bg-[#0E0E12] border border-white/[0.08] p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white">Aplikacja PWA (Android i iOS)</h3>
+              <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
+                Dodaj PULSEFORGE do ekranu głównego w Chrome lub Safari.
+              </p>
             </div>
-            <PWAInstallButton alwaysShowGuide />
-          </section>
-
-          <section className="glass-card rounded-3xl p-5 space-y-4">
-            <h2 className="text-base font-bold text-white">Konto i prywatność</h2>
-            <dl className="space-y-2.5 text-sm">
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-zinc-400">Email</dt>
-                <dd className="text-white font-medium truncate">{profile.email}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-zinc-400">Tryb zapisu</dt>
-                <dd className="text-white font-medium">
-                  {isDemoMode ? 'Podgląd lokalny (przeglądarka)' : 'Firebase Firestore (chmura)'}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="pt-3 border-t border-white/[0.07]">
-              <button
-                type="button"
-                onClick={onLogout}
-                className="w-full min-h-[44px] px-4 py-2 rounded-2xl bg-[#FF5E3A]/10 hover:bg-[#FF5E3A]/20 border border-[#FF5E3A]/25 text-sm font-medium text-[#FF8C73] flex items-center justify-center gap-2 transition-colors"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>{isDemoMode ? 'Wyjdź z podglądu i zaloguj się' : 'Wyloguj się'}</span>
-              </button>
-            </div>
-          </section>
-
-          <footer className="glass-surface rounded-3xl px-5 py-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <img
-                src="/assets/aistudio/ikonka_fe120dd4.jpg"
-                alt="Logo PULSEFORGE"
-                className="w-9 h-9 rounded-xl object-cover border border-white/[0.10] shrink-0"
-              />
-              <div className="min-w-0">
-                <p className="text-xs font-bold tracking-[0.16em] text-white uppercase">
-                  PULSEFORGE
-                </p>
-                <p className="text-[11px] text-zinc-500">by smil3k</p>
-              </div>
-            </div>
-            <span className="font-mono text-[11px] text-zinc-500 whitespace-nowrap">
-              PWA · iPhone Safari
-            </span>
-          </footer>
+            <Smartphone className="w-5 h-5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+          </div>
+          <PWAInstallButton alwaysShowGuide />
         </div>
-      </div>
+      </CollapsibleSection>
+
+      {/* Progressive Disclosure 4: Account, Privacy & Logout */}
+      <CollapsibleSection
+        title="Konto i prywatność"
+        subtitle={profile.email}
+        icon={<Shield className="w-4 h-4" />}
+        contentClassName="space-y-4 pt-3"
+      >
+        <dl className="space-y-2.5 text-sm">
+          <div className="flex items-center justify-between gap-3">
+            <dt className="text-zinc-400">Adres e-mail</dt>
+            <dd className="text-white font-medium truncate">{profile.email}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <dt className="text-zinc-400">Tryb zapisu</dt>
+            <dd className="text-white font-medium">
+              {isDemoMode ? 'Podgląd lokalny (przeglądarka)' : 'Firebase Firestore (chmura)'}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="pt-3 border-t border-white/[0.07]">
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full min-h-[44px] px-4 py-2 rounded-2xl bg-[#FF5E3A]/10 hover:bg-[#FF5E3A]/20 border border-[#FF5E3A]/25 text-sm font-medium text-[#FF8C73] flex items-center justify-center gap-2 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>{isDemoMode ? 'Wyjdź z podglądu i zaloguj się' : 'Wyloguj się'}</span>
+          </button>
+        </div>
+
+        <footer className="rounded-2xl bg-[#0E0E12] border border-white/[0.08] px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/assets/aistudio/ikonka_fe120dd4.jpg"
+              alt="Logo PULSEFORGE"
+              className="w-8 h-8 rounded-xl object-cover border border-white/[0.10] shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-bold tracking-[0.16em] text-white uppercase">
+                PULSEFORGE
+              </p>
+              <p className="text-[11px] text-zinc-500">by smil3k</p>
+            </div>
+          </div>
+          <span className="font-mono text-[11px] text-zinc-500 whitespace-nowrap">
+            Aplikacja PWA
+          </span>
+        </footer>
+      </CollapsibleSection>
     </div>
   );
 };

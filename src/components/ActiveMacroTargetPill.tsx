@@ -20,16 +20,18 @@ export const ActiveMacroTargetPill: React.FC<ActiveMacroTargetPillProps> = ({
   return (
     <span
       data-testid="active-macro-target-pill"
-      className={`inline-flex items-center gap-1.5 max-w-full rounded-2xl sm:rounded-full border px-2.5 py-1 text-[11px] leading-snug font-semibold font-mono tabular-nums whitespace-normal transition-colors ${
-        isRest
-          ? 'bg-[#22D3EE]/14 border-[#22D3EE]/50 text-[#67E8F9] shadow-[0_0_16px_-4px_rgba(34,211,238,0.5)]'
-          : 'bg-[#FF5E3A]/15 border-[#FF5E3A]/55 text-[#FF9B82] shadow-[0_0_16px_-4px_rgba(255,94,58,0.5)]'
-      } ${className}`}
+      className={`inline-flex items-center gap-1.5 max-w-full rounded-full bg-white/[0.05] border border-white/10 px-3 py-1 text-[11px] leading-snug font-medium font-mono tabular-nums text-zinc-200 whitespace-normal transition-colors ${className}`}
     >
+      <span
+        aria-hidden="true"
+        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+          isRest ? 'bg-[#10B981]' : 'bg-[var(--pf-accent)]'
+        }`}
+      />
       {isRest ? (
-        <BatteryCharging className="w-3.5 h-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+        <BatteryCharging className="w-3.5 h-3.5 shrink-0 text-[#10B981]" aria-hidden="true" />
       ) : (
-        <Dumbbell className="w-3.5 h-3.5 shrink-0 text-[#FF5E3A]" aria-hidden="true" />
+        <Dumbbell className="w-3.5 h-3.5 shrink-0 text-[var(--pf-accent)]" aria-hidden="true" />
       )}
       <span className="min-w-0 break-words">{label}</span>
     </span>

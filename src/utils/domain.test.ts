@@ -886,11 +886,12 @@ test('Backup exercises support max 2 items, instant 1-tap cycling, and historica
   ex = addBackupExerciseToExercise(ex, { name: 'Wyciskanie sztangi leżąc' });
   assert.equal(ex.backupExercises, undefined);
 
-  // Add backup 1 & backup 2, ignore 3rd
+  // Add backup 1, 2 & 3, ignore 4th
   ex = addBackupExerciseToExercise(ex, { name: 'Wyciskanie hantli na ławce płaskiej', muscleGroup: 'klatka' });
   ex = addBackupExerciseToExercise(ex, { name: 'Wyciskanie na maszynie Hammer', muscleGroup: 'klatka' });
   ex = addBackupExerciseToExercise(ex, { name: 'Rozpiętki na bramie', muscleGroup: 'klatka' });
-  assert.equal(ex.backupExercises?.length, 2);
+  ex = addBackupExerciseToExercise(ex, { name: 'Pompki na poręczach (Dipy) pod klatkę', muscleGroup: 'klatka' });
+  assert.equal(ex.backupExercises?.length, 3);
 
   const stats: Record<string, import('../types/app').ExerciseStat> = {
     [normalizeExerciseKey('Wyciskanie hantli na ławce płaskiej')]: {
@@ -926,11 +927,17 @@ test('Backup exercises support max 2 items, instant 1-tap cycling, and historica
   assert.equal(swap2.swapped.reps, '6-8');
   assert.equal(swap2.swapped.weightKg, 0);
 
-  // Tap 3: Backup 2 -> Original (null)
+  // Tap 3: Backup 2 -> Backup 3
   const swap3 = cycleBackupSwap(ex, swap2, stats);
-  assert.equal(swap3, null);
+  assert.ok(swap3);
+  assert.equal(swap3.backupIndex, 2);
+  assert.equal(swap3.swapped.name, 'Rozpiętki na bramie');
 
-  // Sanitization preserves up to 2 valid backups and strips undefined
+  // Tap 4: Backup 3 -> Original (null)
+  const swap4 = cycleBackupSwap(ex, swap3, stats);
+  assert.equal(swap4, null);
+
+  // Sanitization preserves up to 3 valid backups and strips undefined
   const sanitized = sanitizeWorkoutDays([
     {
       id: 'd1',
@@ -939,14 +946,16 @@ test('Backup exercises support max 2 items, instant 1-tap cycling, and historica
       exercises: [ex],
     },
   ]);
-  assert.equal(sanitized[0].exercises[0].backupExercises?.length, 2);
+  assert.equal(sanitized[0].exercises[0].backupExercises?.length, 3);
   assert.equal('cue' in (sanitized[0].exercises[0].backupExercises?.[0] || {}), false);
 
   // Removing backups drops the array cleanly
   const bkpIds = ex.backupExercises!.map((b) => b.id);
   let trimmed = removeBackupExerciseFromExercise(ex, bkpIds[0]);
-  assert.equal(trimmed.backupExercises?.length, 1);
+  assert.equal(trimmed.backupExercises?.length, 2);
   trimmed = removeBackupExerciseFromExercise(trimmed, bkpIds[1]);
+  assert.equal(trimmed.backupExercises?.length, 1);
+  trimmed = removeBackupExerciseFromExercise(trimmed, bkpIds[2]);
   assert.equal('backupExercises' in trimmed, false);
 
   // Merge imported days: replace vs append with 14-day cap
@@ -994,7 +1003,7 @@ test('neon theme presets, haptics safe fallback, and standalone PWA manifest.jso
   assert.equal(normalizeNeonTheme('ice-cyan'), 'ice-cyan');
   assert.equal(normalizeNeonTheme('unknown-theme'), DEFAULT_NEON_THEME);
   assert.equal(normalizeNeonTheme(undefined), DEFAULT_NEON_THEME);
-  assert.equal(getNeonThemePreset('pulseforge').label, 'PulseForge (Domyślny)');
+  assert.equal(getNeonThemePreset('pulseforge').label, 'Koral');
 
   // Safe no-op in non-browser Node runtime
   assert.equal(triggerHaptic(15), false);
@@ -2001,11 +2010,18 @@ test('strict anatomical exercise classifier maps rear delts to barki (NEVER klat
     assert.equal(classifyExerciseByName(name).primary, 'klatka', `${name} -> klatka`);
   }
 
-  // Front / Side Delts -> Barki (Przód / Bok)
-  for (const name of ['Wyciskanie żołnierskie', 'OHP', 'Wznosy bokiem', 'Wznosy przodem']) {
+  // Front Delts -> Barki (Przód barku)
+  for (const name of ['Wyciskanie żołnierskie', 'OHP', 'Wznosy przodem']) {
     const res = classifyExerciseByName(name);
     assert.equal(res.primary, 'barki', `${name} -> barki`);
-    assert.equal(res.subTag, 'Przód / Bok', `${name} -> Przód / Bok`);
+    assert.equal(res.subTag, 'Przód barku', `${name} -> Przód barku`);
+  }
+
+  // Side Delts -> Barki (Bok barku)
+  for (const name of ['Wznosy bokiem', 'Wznosy linki wyciągu bokiem jednorącz']) {
+    const res = classifyExerciseByName(name);
+    assert.equal(res.primary, 'barki', `${name} -> barki`);
+    assert.equal(res.subTag, 'Bok barku', `${name} -> Bok barku`);
   }
 
   // Back -> Plecy
@@ -2189,6 +2205,636 @@ test('workout plan templates library provides 6 diverse anatomically valid Polis
   assert.equal(blank.days.length, 1);
   assert.equal(blank.days[0].exercises.length, 1);
 });
+
+test('Firestore sanitization strips NaN/Infinity in arrays, clamps Autopilot/Deload state, and enforces YYYY-MM-DD', async () => {
+  const { stripUndefinedDeep, normalizeDateKey } = await import('./firestoreSanitize');
+  const { buildAutopilotState } = await import('./autopilot');
+  const { createDeloadModeState, createInactiveDeloadModeState } = await import('./plateauDeload');
+  const { createDefaultProfile } = await import('../data/seedData');
+
+  const cleaned = stripUndefinedDeep({
+    ok: 42,
+    badNum: Number.NaN,
+    infNum: Number.POSITIVE_INFINITY,
+    undef: undefined,
+    nested: {
+      arr: [1, undefined, Number.NaN, Number.NEGATIVE_INFINITY, 2],
+    },
+  });
+  assert.deepEqual(cleaned, {
+    ok: 42,
+    nested: { arr: [1, 2] },
+  });
+
+  const dateKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
+  assert.match(normalizeDateKey('invalid-date', 'also-invalid'), dateKeyPattern);
+
+  const autopilotState = buildAutopilotState({
+    todayKey: 'bad-date',
+    trigger: 'toggle',
+    notePl: 'Test',
+    plan: {
+      bmrKcal: Number.NaN,
+      activityMultiplier: 1.5,
+      tdeeKcal: Number.POSITIVE_INFINITY,
+      avgSteps7d: Number.NaN,
+      loggedStepDays: 0,
+      weightTrendKg: Number.NaN,
+      goalDeltaKcal: Number.NaN,
+      trainingMacros: { calories: 2500, protein: 170, carbs: 280, fat: 75 },
+      restMacros: { calories: 2200, protein: 170, carbs: 205, fat: 75 },
+      proteinPerKg: 2.0,
+      fatPerKg: 0.9,
+    },
+  });
+  assert.match(autopilotState.lastRecalcDateKey, dateKeyPattern);
+  assert.equal(Number.isFinite(autopilotState.bmrKcal), true);
+  assert.equal(Number.isFinite(autopilotState.tdeeKcal), true);
+  assert.equal(Number.isFinite(autopilotState.avgSteps7d), true);
+  assert.equal(Number.isFinite(autopilotState.weightTrendKg), true);
+  assert.equal(Number.isFinite(autopilotState.goalDeltaKcal), true);
+
+  const deload = createDeloadModeState('not-a-date', Number.NaN, Number.NaN);
+  assert.match(deload.startedAtDateKey, dateKeyPattern);
+  assert.match(deload.endsAtDateKey, dateKeyPattern);
+  assert.equal(Number.isFinite(deload.reductionPct), true);
+
+  const inactiveDeload = createInactiveDeloadModeState(
+    { active: true, startedAtDateKey: 'bad', endsAtDateKey: 'bad', reductionPct: Number.NaN },
+    'bad'
+  );
+  assert.match(inactiveDeload.startedAtDateKey, dateKeyPattern);
+  assert.match(inactiveDeload.endsAtDateKey, dateKeyPattern);
+  assert.equal(Number.isFinite(inactiveDeload.reductionPct), true);
+
+  const defaultProf = createDefaultProfile('u_123', 'A'.repeat(120), '');
+  assert.equal(defaultProf.displayName.length, 80);
+  assert.ok(defaultProf.email.length >= 3);
+  assert.equal(defaultProf.autopilotEnabled, false);
+});
+
+test('Exercise Picker equipment metadata, cue round-trip, and Barki sub-tag filtering work cleanly', async () => {
+  const { BUILTIN_EXERCISE_LIBRARY } = await import('../data/exerciseLibrary');
+  const {
+    encodeEquipmentInCue,
+    extractEquipmentFromCue,
+    filterExercises,
+    inferExerciseEquipment,
+  } = await import('./exercises');
+
+  assert.equal(inferExerciseEquipment('Wyciskanie sztangi na ławce płaskiej'), 'Sztanga');
+  assert.equal(inferExerciseEquipment('Wznosy hantli bokiem'), 'Hantle');
+  assert.equal(inferExerciseEquipment('Odwrotne rozpiętki na maszynie (Reverse Peck Deck)'), 'Maszyna');
+  assert.equal(inferExerciseEquipment('Face pull na wyciągu górnym'), 'Wyciąg');
+  assert.equal(inferExerciseEquipment('Podciąganie na drążku nachwytem'), 'Masa ciała');
+
+  const encoded = encodeEquipmentInCue('Łokcie blisko tułowia', 'Wyciąg');
+  const decoded = extractEquipmentFromCue(encoded);
+  assert.equal(decoded.equipment, 'Wyciąg');
+  assert.equal(decoded.cleanCue, 'Łokcie blisko tułowia');
+
+  const rearDelts = filterExercises(BUILTIN_EXERCISE_LIBRARY, {
+    muscleGroup: 'barki',
+    subTag: 'Tył barku',
+  });
+  assert.ok(rearDelts.length >= 3);
+
+  const sideDelts = filterExercises(BUILTIN_EXERCISE_LIBRARY, {
+    muscleGroup: 'barki',
+    subTag: 'Bok barku',
+  });
+  assert.ok(sideDelts.length >= 2);
+
+  const frontDelts = filterExercises(BUILTIN_EXERCISE_LIBRARY, {
+    muscleGroup: 'barki',
+    subTag: 'Przód barku',
+  });
+  assert.ok(frontDelts.length >= 3);
+
+  const byEquipment = filterExercises(BUILTIN_EXERCISE_LIBRARY, {
+    query: 'Wyciąg',
+    muscleGroup: 'all',
+  });
+  assert.ok(byEquipment.length >= 5);
+});
+
+test('Training Calendar grid, Auto-Scheduler (fixed weekdays & smart rotation shift), past summary, and repeat workout work accurately', async () => {
+  const {
+    buildMonthCalendarCells,
+    buildRepeatWorkoutDayFromSummary,
+    POLISH_MONTH_NAMES,
+    POLISH_WEEKDAY_SHORT,
+    resolvePastWorkoutSummary,
+    resolveScheduledDay,
+    sanitizeTrainingCalendarState,
+  } = await import('./trainingCalendar');
+
+  assert.equal(POLISH_MONTH_NAMES[0], 'Styczeń');
+  assert.equal(POLISH_MONTH_NAMES[11], 'Grudzień');
+  assert.deepEqual(Array.from(POLISH_WEEKDAY_SHORT), ['Pn', 'Wt', 'Śr', 'Cz', 'Pt', 'Sb', 'Nd']);
+
+  // December 2026 starts on Tuesday -> Monday-first grid starts with 2026-11-30
+  const cells = buildMonthCalendarCells(2026, 11);
+  assert.equal(cells.length % 7, 0);
+  assert.equal(cells[0].weekdayIso, 1);
+  assert.equal(cells[cells.length - 1].weekdayIso, 7);
+  assert.equal(cells.some((c) => c.dateKey === '2026-12-07' && c.inCurrentMonth), true);
+
+  const samplePlans: import('../types/app').WorkoutPlan[] = [
+    {
+      id: 'plan_1',
+      userId: 'u1',
+      name: 'Góra / Dół',
+      notes: '',
+      days: [
+        {
+          id: 'd1',
+          name: 'Góra A',
+          focus: 'Klatka + Plecy',
+          exercises: [
+            {
+              id: 'e1',
+              name: 'Wyciskanie sztangi na ławce płaskiej',
+              muscleGroup: 'klatka',
+              sets: 4,
+              reps: '6-8',
+              weightKg: 80,
+              restSec: 120,
+            },
+          ],
+        },
+        {
+          id: 'd2',
+          name: 'Dół',
+          focus: 'Nogi',
+          exercises: [
+            {
+              id: 'e2',
+              name: 'Przysiad ze sztangą z tyłu',
+              muscleGroup: 'nogi',
+              sets: 4,
+              reps: '6-8',
+              weightKg: 100,
+              restSec: 150,
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  // Mode A — Stałe dni tygodnia (Mon = Góra A, Wed = Dół)
+  const fixedState = sanitizeTrainingCalendarState(
+    {
+      autoSchedule: {
+        mode: 'fixed_weekdays',
+        fixedWeekdays: {
+          '1': { planId: 'plan_1', dayIndex: 0 },
+          '3': { planId: 'plan_1', dayIndex: 1 },
+        },
+        rotationSequence: [],
+        rotationFrequency: '3x_week',
+        startDateKey: '2026-12-07',
+      },
+      overrides: {},
+    },
+    '2026-12-07'
+  );
+  // 2026-12-07 is Monday
+  const monSched = resolveScheduledDay({
+    dateKey: '2026-12-07',
+    todayKey: '2026-12-07',
+    calendarState: fixedState,
+    plans: samplePlans,
+    completedDateKeys: new Set(),
+  });
+  assert.equal(monSched.kind, 'plan');
+  assert.equal(monSched.dayName, 'Góra A');
+  assert.equal(monSched.muscleEmojis[0], '🏋️');
+
+  // 2026-12-08 is Tuesday -> rest day
+  const tueSched = resolveScheduledDay({
+    dateKey: '2026-12-08',
+    todayKey: '2026-12-07',
+    calendarState: fixedState,
+    plans: samplePlans,
+    completedDateKeys: new Set(),
+  });
+  assert.equal(tueSched.kind, 'rest');
+
+  // Mode B — Inteligentna rotacja (3x/week: Pn/Śr/Pt). If Mon (2026-12-07) is marked manual rest, Góra A shifts to Wed (2026-12-09)!
+  const rotState = sanitizeTrainingCalendarState(
+    {
+      autoSchedule: {
+        mode: 'smart_rotation',
+        fixedWeekdays: {},
+        rotationSequence: [
+          { planId: 'plan_1', dayIndex: 0 },
+          { planId: 'plan_1', dayIndex: 1 },
+        ],
+        rotationFrequency: '3x_week',
+        startDateKey: '2026-12-07',
+      },
+      overrides: {
+        '2026-12-07': { dateKey: '2026-12-07', kind: 'rest', note: 'Choroba' },
+      },
+    },
+    '2026-12-07'
+  );
+  const shiftedWed = resolveScheduledDay({
+    dateKey: '2026-12-09',
+    todayKey: '2026-12-07',
+    calendarState: rotState,
+    plans: samplePlans,
+    completedDateKeys: new Set(),
+  });
+  assert.equal(shiftedWed.kind, 'plan');
+  assert.equal(shiftedWed.dayName, 'Góra A');
+
+  const shiftedFri = resolveScheduledDay({
+    dateKey: '2026-12-11',
+    todayKey: '2026-12-07',
+    calendarState: rotState,
+    plans: samplePlans,
+    completedDateKeys: new Set(),
+  });
+  assert.equal(shiftedFri.kind, 'plan');
+  assert.equal(shiftedFri.dayName, 'Dół');
+
+  // Past workout summary & "Powtórz ten trening dziś"
+  const pastSummary = resolvePastWorkoutSummary(
+    '2026-12-05',
+    {
+      ex_bench: {
+        userId: 'u1',
+        exerciseKey: 'ex_bench',
+        exerciseName: 'Wyciskanie sztangi na ławce płaskiej',
+        lastWeightKg: 85,
+        lastReps: 8,
+        lastDateKey: '2026-12-05',
+        prWeightKg: 85,
+        prReps: 8,
+        prDateKey: '2026-12-05',
+        recentSets: [
+          { dateKey: '2026-12-05', weightKg: 80, reps: 8, loggedAtMs: 1000 },
+          { dateKey: '2026-12-05', weightKg: 85, reps: 8, loggedAtMs: 2000 },
+        ],
+      },
+    },
+    {
+      '2026-12-05': {
+        userId: 'u1',
+        dateKey: '2026-12-05',
+        dayType: 'training',
+        workoutCompleted: true,
+        completedVariantName: 'Góra A',
+      },
+    },
+    {}
+  );
+  assert.ok(pastSummary);
+  assert.equal(pastSummary.totalSets, 2);
+  assert.equal(pastSummary.prCount, 1);
+  const repeatDay = buildRepeatWorkoutDayFromSummary(pastSummary);
+  assert.equal(repeatDay.exercises.length, 1);
+  assert.equal(repeatDay.exercises[0].weightKg, 85);
+});
+
+test('Gemini scanner JSON extractor, numeric sanitizer, and transient error classifier handle malformed/noisy outputs safely', async () => {
+  const {
+    extractSafeGeminiJson,
+    sanitizeAiNumber,
+    isTransientGeminiError,
+  } = await import('../../server/gemini.ts');
+
+  // Strips markdown code fences and leading/trailing prose
+  const fenced = extractSafeGeminiJson<{ caloriesPer100g: number; productName: string }>(
+    'Oto odczytana tabela:\n```json\n{"productName":"Skyr naturalny","caloriesPer100g":64}\n```\nGotowe!'
+  );
+  assert.deepEqual(fenced, { productName: 'Skyr naturalny', caloriesPer100g: 64 });
+
+  // Extracts outermost object when prose wraps JSON without fences
+  const noisy = extractSafeGeminiJson<{ title: string }>('Wynik analizy: {"title":"Owsianka"} — smacznego.');
+  assert.deepEqual(noisy, { title: 'Owsianka' });
+
+  // Returns null cleanly on garbage without throwing
+  assert.equal(extractSafeGeminiJson('niepoprawny tekst bez jsona'), null);
+
+  // Sanitizes NaN, undefined, negative, comma decimals, and out-of-range numbers
+  assert.equal(sanitizeAiNumber(undefined, 0, 0, 1000, 0), 0);
+  assert.equal(sanitizeAiNumber(Number.NaN, 0, 0, 1000, 1), 0);
+  assert.equal(sanitizeAiNumber('12,46', 0, 0, 100, 1), 12.5);
+  assert.equal(sanitizeAiNumber(-50, 0, 0, 1000, 0), 0);
+  assert.equal(sanitizeAiNumber(99999, 0, 0, 1000, 0), 1000);
+
+  // Identifies temporary 429/500/503 and network errors for silent retry
+  assert.equal(isTransientGeminiError(new Error('429 RESOURCE_EXHAUSTED')), true);
+  assert.equal(isTransientGeminiError(new Error('503 Service Unavailable')), true);
+  assert.equal(isTransientGeminiError(new Error('500 INTERNAL')), true);
+  assert.equal(isTransientGeminiError(new Error('fetch failed: ECONNRESET')), true);
+  assert.equal(isTransientGeminiError(new Error('403 PERMISSION_DENIED')), false);
+});
+
+test('unified classifyExercise strictly prevents rear-delt exercises from ever becoming klatka even with legacy stored tag', async () => {
+  const { classifyExercise } = await import('./exerciseClassifier');
+  const rearDeltNames = [
+    'Tył barku na maszynie',
+    'Odwrotne rozpiętki',
+    'Reverse Peck Deck',
+    'Face Pull',
+    'Unoszenie w opadzie',
+  ];
+  for (const name of rearDeltNames) {
+    const res = classifyExercise(name, 'klatka');
+    assert.equal(res.primary, 'barki', `${name} with legacy klatka tag must map to barki`);
+    assert.equal(res.subTag, 'Tył barku', `${name} must carry Tył barku sub-tag`);
+    assert.equal(res.displayLabel, '🥥 Barki • Tył barku');
+  }
+  // Valid manual override for non-rear-delt exercise is still honored
+  const manualOverride = classifyExercise('Wyciskanie hantli', 'barki');
+  assert.equal(manualOverride.primary, 'barki');
+});
+
+test('non-blocking AI scanner postJson honors AbortSignal cancellation, retries transient 503s, and sanitizes numbers safely', async () => {
+  const { postJson, isScanCancelledError, sanitizeClientNumber } = await import('../services/aiApi');
+
+  assert.equal(sanitizeClientNumber(undefined, 0, 0, 1000, 0), 0);
+  assert.equal(sanitizeClientNumber(Number.NaN, 0, 0, 1000, 1), 0);
+  assert.equal(sanitizeClientNumber('24,8', 0, 0, 100, 1), 24.8);
+
+  // Pre-aborted signal cancels immediately without throwing generic error
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => postJson('/api/ai/scan-nutrition-label', {}, { signal: preAborted.signal }),
+    (err) => isScanCancelledError(err)
+  );
+
+  // Automatic retry on transient 503 succeeds on 2nd attempt
+  const origFetch = globalThis.fetch;
+  let callCount = 0;
+  globalThis.fetch = (async () => {
+    callCount += 1;
+    if (callCount === 1) {
+      return new Response(JSON.stringify({ error: 'chwilowo przeciążone' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true, value: 42 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await postJson<{ ok: boolean; value: number }>(
+      '/api/ai/scan-nutrition-label',
+      { imageBase64: 'test' },
+      { retries: 2, retryDelayMs: 10, timeoutMs: 2000 }
+    );
+    assert.equal(callCount, 2);
+    assert.equal(res.ok, true);
+    assert.equal(res.value, 42);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('daily convenience helpers deduplicate recent meals, scale editable grams, and resolve last-session / previous-set targets', async () => {
+  const {
+    extractRecentMeals,
+    scaleRecentMealByGrams,
+    resolveLastSessionSetHint,
+    resolveCopyPreviousSetTarget,
+  } = await import('./convenience');
+
+  const meals = [
+    {
+      id: 'm1',
+      userId: 'u1',
+      dateKey: '2026-12-06',
+      mealType: 'obiad' as const,
+      title: 'Kurczak z ryżem',
+      rawInput: 'Kurczak z ryżem',
+      source: 'manual' as const,
+      ingredients: [
+        { id: 'i1', name: 'Kurczak', grams: 200, calories: 330, protein: 62, carbs: 0, fat: 7 },
+        { id: 'i2', name: 'Ryż', grams: 100, calories: 350, protein: 7, carbs: 78, fat: 1 },
+      ],
+      totalCalories: 680,
+      totalProtein: 69,
+      totalCarbs: 78,
+      totalFat: 8,
+      aiNotes: '',
+      createdAtMs: 1000,
+    },
+    {
+      id: 'm2',
+      userId: 'u1',
+      dateKey: '2026-12-07',
+      mealType: 'obiad' as const,
+      title: '  kurczak   z ryżem ',
+      rawInput: 'Kurczak z ryżem',
+      source: 'manual' as const,
+      ingredients: [
+        { id: 'i3', name: 'Kurczak', grams: 150, calories: 250, protein: 46, carbs: 0, fat: 5 },
+      ],
+      totalCalories: 250,
+      totalProtein: 46,
+      totalCarbs: 0,
+      totalFat: 5,
+      aiNotes: '',
+      createdAtMs: 2000,
+    },
+    {
+      id: 'm3',
+      userId: 'u1',
+      dateKey: '2026-12-07',
+      mealType: 'sniadanie' as const,
+      title: 'Owsianka białkowa',
+      rawInput: 'Owsianka',
+      source: 'manual' as const,
+      ingredients: [
+        { id: 'i4', name: 'Owsianka', grams: 100, calories: 400, protein: 30, carbs: 50, fat: 8 },
+      ],
+      totalCalories: 400,
+      totalProtein: 30,
+      totalCarbs: 50,
+      totalFat: 8,
+      aiNotes: '',
+      createdAtMs: 1500,
+    },
+  ];
+
+  const recent = extractRecentMeals(meals, 8);
+  assert.equal(recent.length, 2);
+  assert.equal(recent[0].id, 'm2'); // newest duplicate wins
+  assert.equal(recent[0].baseGrams, 150);
+  assert.equal(recent[1].title, 'Owsianka białkowa');
+
+  // Proportional scaling to 200 g (2x of 100 g)
+  const scaled = scaleRecentMealByGrams(recent[1], 200, '2026-12-07');
+  assert.equal(scaled.totalCalories, 800);
+  assert.equal(scaled.totalProtein, 60);
+  assert.equal(scaled.ingredients[0].grams, 200);
+
+  // Last-session hint prefers prior day over today's logged set
+  const stat = {
+    id: 'bench',
+    userId: 'u1',
+    exerciseKey: 'bench',
+    exerciseName: 'Wyciskanie',
+    lastWeightKg: 82.5,
+    lastReps: 7,
+    lastDateKey: '2026-12-07',
+    prWeightKg: 90,
+    prReps: 5,
+    prDateKey: '2026-11-20',
+    recentSets: [
+      { dateKey: '2026-12-07', weightKg: 82.5, reps: 7, loggedAtMs: 3000 },
+      { dateKey: '2026-12-04', weightKg: 80, reps: 8, loggedAtMs: 2000 },
+    ],
+  };
+
+  const hint = resolveLastSessionSetHint(stat, '2026-12-07');
+  assert.ok(hint);
+  assert.equal(hint.weightKg, 80);
+  assert.equal(hint.reps, 8);
+  assert.equal(hint.isFromToday, false);
+
+  // Copy previous set prefers current session's logged set, falls back to stat
+  const fromSession = resolveCopyPreviousSetTarget({ weightKg: 85, reps: 6 }, stat);
+  assert.deepEqual(fromSession, { weightKg: 85, reps: 6, source: 'session' });
+
+  const fromStat = resolveCopyPreviousSetTarget(null, stat);
+  assert.deepEqual(fromStat, { weightKg: 82.5, reps: 7, source: 'last_session' });
+});
+
+test('AI scanning stress test: rejects raw technical errors, handles timeout/retry exhaustion, and sanitizes NaN/undefined across label, meal, and plan scanners', async () => {
+  const {
+    analyzeMealApi,
+    scanNutritionLabelApi,
+    parseWorkoutPlanApi,
+    sanitizeAiErrorMessage,
+    SCAN_FAILED_FALLBACK_PL,
+  } = await import('../services/aiApi');
+
+  // 1. Never leaks raw English / HTML / technical errors
+  assert.equal(
+    sanitizeAiErrorMessage('<html>502 Bad Gateway</html>', SCAN_FAILED_FALLBACK_PL),
+    SCAN_FAILED_FALLBACK_PL
+  );
+  assert.equal(
+    sanitizeAiErrorMessage('SyntaxError: Unexpected token < in JSON', SCAN_FAILED_FALLBACK_PL),
+    SCAN_FAILED_FALLBACK_PL
+  );
+  assert.equal(
+    sanitizeAiErrorMessage('RESOURCE_EXHAUSTED: quota exceeded', SCAN_FAILED_FALLBACK_PL),
+    SCAN_FAILED_FALLBACK_PL
+  );
+  assert.equal(
+    sanitizeAiErrorMessage('Wybierz lub zrób zdjęcie etykiety.', SCAN_FAILED_FALLBACK_PL),
+    'Wybierz lub zrób zdjęcie etykiety.'
+  );
+
+  const origFetch = globalThis.fetch;
+  try {
+    // 2. Retry exhaustion on 503 throws clean Polish message (never raw English)
+    let attempts503 = 0;
+    globalThis.fetch = (async () => {
+      attempts503 += 1;
+      return new Response(JSON.stringify({ error: 'Internal Server Error: fetch failed' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        scanNutritionLabelApi(
+          { imageBase64: 'abc', imageMimeType: 'image/jpeg' },
+          { retries: 2, retryDelayMs: 5, timeoutMs: 2000 }
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.ok(!/Internal Server Error|fetch failed/i.test(err.message));
+        assert.ok(err.message.includes('AI'));
+        return true;
+      }
+    );
+    assert.equal(attempts503, 3);
+
+    // 3. Noisy / malformed numeric fields from Gemini are sanitized to finite numbers (zero NaN/undefined)
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('scan-nutrition-label')) {
+        return new Response(
+          JSON.stringify({
+            productName: '',
+            caloriesPer100g: 'NaN',
+            proteinPer100g: '21,5',
+            carbsPer100g: null,
+            fatPer100g: -5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('analyze-meal')) {
+        return new Response(
+          JSON.stringify({
+            title: '  ',
+            ingredients: [{ name: 'Kurczak', grams: 'bad', calories: undefined, protein: '32,4', carbs: null, fat: 4 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          name: '',
+          days: [
+            {
+              name: 'Góra',
+              exercises: [
+                { name: 'Face Pull', sets: 'abc', reps: '', weightKg: '22,3', restSec: 9999 },
+                { name: '   ', sets: 3 },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const label = await scanNutritionLabelApi({ imageBase64: 'x', imageMimeType: 'image/jpeg' });
+    assert.equal(label.productName, 'Zeskanowany produkt');
+    assert.equal(label.caloriesPer100g, 0);
+    assert.equal(label.proteinPer100g, 21.5);
+    assert.equal(label.carbsPer100g, 0);
+    assert.equal(label.fatPer100g, 0);
+
+    const meal = await analyzeMealApi({ description: 'kurczak' });
+    assert.equal(meal.title, 'Rozpoznany posiłek');
+    assert.equal(meal.ingredients[0].grams, 100);
+    assert.equal(meal.ingredients[0].calories, 0);
+    assert.equal(meal.ingredients[0].protein, 32.4);
+
+    const plan = await parseWorkoutPlanApi({ rawText: 'Góra: Face Pull' });
+    assert.equal(plan.name, 'Mój plan treningowy');
+    assert.equal(plan.days.length, 1);
+    assert.equal(plan.days[0].exercises.length, 1);
+    assert.equal(plan.days[0].exercises[0].sets, 3);
+    assert.equal(plan.days[0].exercises[0].reps, '8-12');
+    assert.equal(plan.days[0].exercises[0].weightKg, 22.5);
+    assert.equal(plan.days[0].exercises[0].restSec, 600);
+    assert.equal('muscleGroup' in plan.days[0].exercises[0], false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+
+
 
 
 

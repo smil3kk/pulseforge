@@ -19,10 +19,13 @@ import { createDefaultDailyHydration } from '../utils/hydration';
 import { getTodayDateKey } from '../utils/nutrition';
 
 export function createDefaultProfile(userId: string, displayName: string, email: string): UserProfile {
+  const cleanName = String(displayName || '').trim().slice(0, 80) || 'Sportowiec';
+  const rawEmail = String(email || '').trim().slice(0, 160);
+  const cleanEmail = rawEmail.length >= 3 ? rawEmail : 'uzytkownik@formaai.pl';
   return {
     userId,
-    displayName: displayName || 'Sportowiec',
-    email: email || 'uzytkownik@formaai.pl',
+    displayName: cleanName,
+    email: cleanEmail,
     dailyCaloriesGoal: DEFAULT_TRAINING_MACROS.calories,
     proteinGoal: DEFAULT_TRAINING_MACROS.protein,
     carbsGoal: DEFAULT_TRAINING_MACROS.carbs,
@@ -30,6 +33,7 @@ export function createDefaultProfile(userId: string, displayName: string, email:
     trainingMacros: { ...DEFAULT_TRAINING_MACROS },
     restMacros: { ...DEFAULT_REST_MACROS },
     sleepHoursGoal: 8,
+    activePlanId: '',
     activeDayIndex: 0,
     nextWorkoutIndex: 0,
     restDayCalorieAdjustment: DEFAULT_REST_MACROS.calories - DEFAULT_TRAINING_MACROS.calories,
@@ -42,6 +46,7 @@ export function createDefaultProfile(userId: string, displayName: string, email:
     dailyStepsGoal: 10000,
     includeStepsInCalorieBudget: false,
     neonTheme: 'pulseforge',
+    autopilotEnabled: false,
   };
 }
 

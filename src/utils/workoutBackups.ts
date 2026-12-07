@@ -7,14 +7,14 @@ import type {
   WorkoutExercise,
 } from '../types/app';
 import { normalizeExerciseKey } from './exerciseStats';
-import { inferMuscleGroupFromName } from './exercises';
+import { classifyExercise } from './exerciseClassifier';
 import { makeSafeId } from './workout';
 
-export const MAX_BACKUP_EXERCISES = 2;
+export const MAX_BACKUP_EXERCISES = 3;
 export const MAX_WORKOUT_DAYS = 14;
 
 /**
- * Adds a backup exercise (max 2) to a planned exercise, preventing duplicates
+ * Adds a backup exercise (max 3) to a planned exercise, preventing duplicates
  * against both the primary exercise name and existing backups.
  */
 export function addBackupExerciseToExercise(
@@ -89,8 +89,10 @@ export function buildBackupSessionSwap(
   const backupKey = normalizeExerciseKey(target.name);
   const backupStat = exerciseStats[backupKey];
   const resolvedWeightKg = backupStat ? backupStat.lastWeightKg : 0;
-  const resolvedGroup =
-    target.muscleGroup || original.muscleGroup || inferMuscleGroupFromName(target.name);
+  const resolvedGroup = classifyExercise(
+    target.name,
+    target.muscleGroup || original.muscleGroup
+  ).primary;
 
   const swapped: WorkoutExercise = {
     ...original,
@@ -116,7 +118,7 @@ export function buildBackupSessionSwap(
 }
 
 /**
- * Instant 1-tap cycling: Original -> Backup 1 -> Backup 2 -> Original.
+ * Instant 1-tap cycling: Original -> Backup 1 -> Backup 2 -> Backup 3 -> Original.
  * Returns null when cycling back to the original planned exercise.
  */
 export function cycleBackupSwap(

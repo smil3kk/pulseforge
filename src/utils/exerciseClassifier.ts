@@ -16,7 +16,108 @@ export type UnifiedMuscleGroup =
   | 'nogi'
   | 'kardio';
 
-export type MuscleSubTag = 'Tył barku' | 'Przód / Bok';
+export type MuscleSubTag = 'Przód barku' | 'Bok barku' | 'Tył barku';
+
+export type UnifiedExerciseEquipment =
+  | 'Sztanga'
+  | 'Hantle'
+  | 'Maszyna'
+  | 'Wyciąg'
+  | 'Masa ciała';
+
+const VALID_EQUIPMENT_SET = new Set<UnifiedExerciseEquipment>([
+  'Sztanga',
+  'Hantle',
+  'Maszyna',
+  'Wyciąg',
+  'Masa ciała',
+]);
+
+const EQUIPMENT_CUE_PREFIX_RE = /^\[Sprzęt:\s*(Sztanga|Hantle|Maszyna|Wyciąg|Masa ciała)\]\s*/i;
+
+/**
+ * Extracts an optional persisted equipment prefix from a custom exercise's Firestore cue.
+ */
+export function extractEquipmentFromCue(cue?: string): {
+  equipment?: UnifiedExerciseEquipment;
+  cleanCue: string;
+} {
+  const raw = String(cue || '').trim();
+  const match = raw.match(EQUIPMENT_CUE_PREFIX_RE);
+  if (!match) {
+    return { cleanCue: raw };
+  }
+  const matchedLabel = match[1].toLowerCase();
+  const resolved = Array.from(VALID_EQUIPMENT_SET).find(
+    (opt) => opt.toLowerCase() === matchedLabel
+  );
+  return {
+    equipment: resolved,
+    cleanCue: raw.replace(EQUIPMENT_CUE_PREFIX_RE, '').trim(),
+  };
+}
+
+/**
+ * Encodes chosen equipment cleanly into the Firestore cue field (preserving exact Firestore schema keys).
+ */
+export function encodeEquipmentInCue(cue: string, equipment?: UnifiedExerciseEquipment): string {
+  const { cleanCue } = extractEquipmentFromCue(cue);
+  const safeCue = cleanCue || 'Kontroluj fazę opuszczania i utrzymuj pełny zakres ruchu.';
+  if (!equipment || !VALID_EQUIPMENT_SET.has(equipment)) {
+    return safeCue.slice(0, 300);
+  }
+  return `[Sprzęt: ${equipment}] ${safeCue}`.slice(0, 300);
+}
+
+/**
+ * Infers Polish equipment category (Sztanga / Hantle / Maszyna / Wyciąg / Masa ciała)
+ * from explicit metadata, cue tag, or exercise name.
+ */
+export function inferExerciseEquipment(
+  name: string,
+  cue?: string,
+  explicit?: UnifiedExerciseEquipment
+): UnifiedExerciseEquipment {
+  if (explicit && VALID_EQUIPMENT_SET.has(explicit)) return explicit;
+  const fromCue = extractEquipmentFromCue(cue).equipment;
+  if (fromCue) return fromCue;
+
+  const n = normalizePolishExerciseText(name);
+  if (!n) return 'Masa ciała';
+
+  if (
+    /(wyciag|link[aiey]|lin[aeyą]|face\s*pull|allah|allach|narciarz|pallof|bram[aey]|sciaganie|cable|pushdown|lat\s*pulldown)/.test(
+      n
+    )
+  ) {
+    return 'Wyciąg';
+  }
+  if (
+    /(maszyn|butterfly|pec?k\s*deck|hammer\s*strength|suwnic|leg\s*press|smith|biezni|rower|airbike|orbitrek|eliptyk|schod|stairmaster|modlitewnik|hack\s*squat)/.test(
+      n
+    )
+  ) {
+    return 'Maszyna';
+  }
+  if (/(hantl|mlotk|spacer\s*farmera|farmer|arnold|dumbbell)/.test(n)) {
+    return 'Hantle';
+  }
+  if (
+    /(sztang|trap\s*bar|barbell|\brdl\b|rumunsk|martwy\s*ciag|deadlift|francusk|zolniers|\bohp\b|pendlay|t\s*bar|bench\s*press)/.test(
+      n
+    )
+  ) {
+    return 'Sztanga';
+  }
+  if (
+    /(drazk|podciag|pompk|dip|porecz|zwis|deska|plank|kolko|ab\s*wheel|skakank|brzuszk|unoszenie\s*nog|wspiecia|burpee|kalistenik)/.test(
+      n
+    )
+  ) {
+    return 'Masa ciała';
+  }
+  return 'Hantle';
+}
 
 export interface MuscleGroupMeta {
   id: UnifiedMuscleGroup;
@@ -171,7 +272,7 @@ function buildResult(
   const meta = UNIFIED_MUSCLE_META[primary];
   const uniqueSecondary = Array.from(new Set(secondary.filter((g) => g !== primary)));
   const displayLabel = subTag
-    ? `${meta.emoji} ${meta.shortLabel} · ${subTag}`
+    ? `${meta.emoji} ${meta.shortLabel} • ${subTag}`
     : `${meta.emoji} ${meta.shortLabel}`;
   return {
     primary,
@@ -183,6 +284,19 @@ function buildResult(
     displayLabel,
     matchedRule,
   };
+}
+
+export function inferShoulderSubTag(nameOrNormalized: string): MuscleSubTag {
+  const n = normalizePolishExerciseText(nameOrNormalized);
+  if (isRearDeltExerciseName(n)) return 'Tył barku';
+  if (
+    /(bok\b|bokiem|boczny|boczn|lateral\s*raise|side\s*raise|podciaganie\s*sztangi\s*wzdluz\s*tulowia|upright\s*row)/.test(
+      n
+    )
+  ) {
+    return 'Bok barku';
+  }
+  return 'Przód barku';
 }
 
 /**
@@ -304,7 +418,7 @@ export function classifyExerciseByName(name: string): ExerciseClassification {
     const secondary: UnifiedMuscleGroup[] = /(wycisk|\bohp\b|zolniers|arnold|press)/.test(n)
       ? ['triceps']
       : [];
-    return buildResult('barki', secondary, true, 'Przód / Bok');
+    return buildResult('barki', secondary, true, inferShoulderSubTag(n));
   }
 
   // 10. PLECY — pull-ups, lat pulldown, barbell/dumbbell/machine rows, straight-arm pulldown ("Narciarz")
@@ -343,16 +457,16 @@ export function classifyExercise(
 ): ExerciseClassification {
   const inferred = classifyExerciseByName(name);
   if (explicitGroup && isValidMuscleGroup(explicitGroup)) {
+    // Strict anatomical safeguard: rear-delt exercises can NEVER be misclassified as 'klatka'
+    if (explicitGroup === 'klatka' && isRearDeltExerciseName(name)) {
+      return inferred;
+    }
     if (explicitGroup === inferred.primary) {
       return inferred;
     }
     // User manually chose a specific muscle group -> honor it!
     const subTag: MuscleSubTag | undefined =
-      explicitGroup === 'barki'
-        ? isRearDeltExerciseName(normalizePolishExerciseText(name))
-          ? 'Tył barku'
-          : 'Przód / Bok'
-        : undefined;
+      explicitGroup === 'barki' ? inferShoulderSubTag(name) : undefined;
     return buildResult(explicitGroup, [], true, subTag);
   }
   return inferred;

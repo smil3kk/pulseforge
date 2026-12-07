@@ -19,7 +19,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -28,7 +27,9 @@ import { createDefaultProfile, createDemoSeedData } from '../data/seedData';
 import { cloneWorkoutPlanForDuplication } from '../data/workoutPlanTemplates';
 import type {
   ActivityLevel,
+  AutoScheduleConfig,
   AutopilotState,
+  CalendarDayOverride,
   ChatMessage,
   ChatRole,
   DailyCalorieAdjustment,
@@ -48,6 +49,7 @@ import type {
   SleepLog,
   SupplementKey,
   SurplusSpreadDays,
+  TrainingCalendarState,
   UserGender,
   UserProfile,
   WeightLog,
@@ -81,6 +83,11 @@ import {
   shouldRunWeeklyAutopilotRecalc,
 } from '../utils/autopilot';
 import { sanitizeTechnicalNote } from '../utils/exerciseNotes';
+import {
+  encodeEquipmentInCue,
+  extractEquipmentFromCue,
+  inferExerciseEquipment,
+} from '../utils/exerciseClassifier';
 import { applyLoggedSetToStat, normalizeExerciseKey } from '../utils/exerciseStats';
 import {
   buildCopiedMealForToday,
@@ -118,6 +125,11 @@ import {
   saveStoredNeonTheme,
 } from '../utils/neonTheme';
 import { clampSteps } from '../utils/steps';
+import {
+  CALENDAR_STORE_DOC_ID,
+  createDefaultTrainingCalendarState,
+  sanitizeTrainingCalendarState,
+} from '../utils/trainingCalendar';
 import { clampWeightKg } from '../utils/weightProgress';
 import { makeSafeId } from '../utils/workout';
 
@@ -140,6 +152,7 @@ interface DemoState {
   exerciseStats: Record<string, ExerciseStat>;
   weightLogs: WeightLog[];
   exerciseNotes: Record<string, string>;
+  trainingCalendar: TrainingCalendarState;
 }
 
 const VALID_ACTIVITY_LEVELS = new Set<ActivityLevel>(['niska', 'srednia', 'wysoka', 'bardzo_wysoka']);
@@ -170,37 +183,42 @@ function normalizeProfileDefaults(raw: Partial<UserProfile>, uid: string, fallba
       ? raw.primaryGoal
       : defaults.primaryGoal;
 
-  const activeDayIndex = Math.max(0, Math.min(13, Math.round(Number(raw.activeDayIndex) || 0)));
+  const activeDayIndex = safeFiniteNumber(raw.activeDayIndex, 0, 0, 13, 0);
   const nextWorkoutIndex =
     raw.nextWorkoutIndex !== undefined && Number.isFinite(Number(raw.nextWorkoutIndex))
-      ? Math.max(0, Math.min(13, Math.round(Number(raw.nextWorkoutIndex))))
+      ? safeFiniteNumber(raw.nextWorkoutIndex, activeDayIndex, 0, 13, 0)
       : activeDayIndex;
   const { trainingMacros, restMacros } = resolveProfileDualMacros(raw);
   const restDayCalorieAdjustment = clampRestDayCalorieAdjustment(
     restMacros.calories - trainingMacros.calories
   );
 
+  const safeDisplayName =
+    String(raw.displayName || defaults.displayName).trim().slice(0, 80) || defaults.displayName;
+  const rawEmail = String(raw.email || fallbackEmail || defaults.email).trim().slice(0, 160);
+  const safeEmail = rawEmail.length >= 3 ? rawEmail : defaults.email;
+
   return {
     ...defaults,
     ...raw,
     userId: String(raw.userId || uid),
-    displayName: String(raw.displayName || defaults.displayName),
-    email: String(raw.email || fallbackEmail || defaults.email),
+    displayName: safeDisplayName,
+    email: safeEmail,
     dailyCaloriesGoal: trainingMacros.calories,
     proteinGoal: trainingMacros.protein,
     carbsGoal: trainingMacros.carbs,
     fatGoal: trainingMacros.fat,
     trainingMacros,
     restMacros,
-    sleepHoursGoal: Number(raw.sleepHoursGoal) || defaults.sleepHoursGoal,
+    sleepHoursGoal: safeFiniteNumber(raw.sleepHoursGoal, defaults.sleepHoursGoal, 4, 14, 1),
     activePlanId: typeof raw.activePlanId === 'string' ? raw.activePlanId.slice(0, 128) : '',
     activeDayIndex,
     nextWorkoutIndex,
     restDayCalorieAdjustment,
     gender,
-    age: Number(raw.age) || defaults.age,
-    heightCm: Number(raw.heightCm) || defaults.heightCm,
-    weightKg: Number(raw.weightKg) || defaults.weightKg,
+    age: safeFiniteNumber(raw.age, defaults.age, 14, 100, 0),
+    heightCm: safeFiniteNumber(raw.heightCm, defaults.heightCm, 120, 240, 0),
+    weightKg: safeFiniteNumber(raw.weightKg, defaults.weightKg, 30, 300, 1),
     activityLevel,
     primaryGoal,
     dailyStepsGoal: safeFiniteNumber(raw.dailyStepsGoal, defaults.dailyStepsGoal, 1000, 50000, 0),
@@ -233,6 +251,7 @@ function loadDemoState(): DemoState {
     exerciseStats: seed.exerciseStats,
     weightLogs: seed.weightLogs,
     exerciseNotes: seed.exerciseNotes,
+    trainingCalendar: createDefaultTrainingCalendarState(),
   };
   try {
     const raw = localStorage.getItem(DEMO_STORAGE_KEY);
@@ -279,6 +298,7 @@ function loadDemoState(): DemoState {
             parsed.exerciseNotes && typeof parsed.exerciseNotes === 'object'
               ? { ...seed.exerciseNotes, ...parsed.exerciseNotes }
               : seed.exerciseNotes,
+          trainingCalendar: sanitizeTrainingCalendarState(parsed.trainingCalendar),
         };
       }
     }
@@ -290,6 +310,7 @@ function loadDemoState(): DemoState {
 
 export function useAppData() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [verificationTick, setVerificationTick] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [isDemoMode, setIsDemoMode] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -307,6 +328,11 @@ export function useAppData() {
   const [firestoreDailySteps, setFirestoreDailySteps] = useState<Record<string, number>>({});
   const [firestoreTodayHydration, setFirestoreTodayHydration] = useState<DailyHydration | null>(null);
   const [firestoreDailyDayTypes, setFirestoreDailyDayTypes] = useState<Record<string, DailyDayType>>({});
+  const [firestoreTodayDayType, setFirestoreTodayDayType] = useState<DailyDayType | null>(null);
+  const [hasExplicitTodayDayType, setHasExplicitTodayDayType] = useState(false);
+  const [firestoreTrainingCalendar, setFirestoreTrainingCalendar] = useState<TrainingCalendarState>(() =>
+    createDefaultTrainingCalendarState()
+  );
   const [firestoreCalorieAdjustments, setFirestoreCalorieAdjustments] = useState<
     Record<string, DailyCalorieAdjustment>
   >({});
@@ -318,13 +344,35 @@ export function useAppData() {
   const [weightLogs, setWeightLogs] = useState<WeightLog[]>([]);
   const [exerciseNotes, setExerciseNotes] = useState<Record<string, string>>({});
   const [dataLoading, setDataLoading] = useState(false);
+  const bootstrapPromiseRef = useRef<Promise<void> | null>(null);
   const pendingAutopilotWriteRef = useRef<{
     expectedEnabled: boolean;
     optimisticPatch: Partial<UserProfile>;
     expiresAtMs: number;
   } | null>(null);
+  const pendingDayTypeWriteRef = useRef<{
+    dateKey: string;
+    expectedDayType: DayType;
+    expiresAtMs: number;
+  } | null>(null);
 
-  const todayKey = useMemo(() => getTodayDateKey(), []);
+  const [todayKey, setTodayKey] = useState<string>(() => getTodayDateKey());
+
+  // Keep todayKey automatically synchronized if the app stays open across midnight
+  useEffect(() => {
+    const syncDateKey = () => {
+      const latest = getTodayDateKey();
+      setTodayKey((prev) => (prev === latest ? prev : latest));
+    };
+    const intervalId = window.setInterval(syncDateKey, 60_000);
+    window.addEventListener('focus', syncDateKey);
+    document.addEventListener('visibilitychange', syncDateKey);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', syncDateKey);
+      document.removeEventListener('visibilitychange', syncDateKey);
+    };
+  }, []);
 
   // Persist demo changes to localStorage when in demo mode
   useEffect(() => {
@@ -395,7 +443,10 @@ export function useAppData() {
       }
     };
 
-    void bootstrapUserDocs();
+    const bootPromise = bootstrapUserDocs().catch(() => {
+      // Błąd bootstrapu został już zalogowany przez handleFirestoreError.
+    });
+    bootstrapPromiseRef.current = bootPromise;
 
     const unsubProfile = onSnapshot(
       userDocRef,
@@ -459,23 +510,38 @@ export function useAppData() {
       plansQuery,
       (snap) => {
         if (!active) return;
-        const list: WorkoutPlan[] = snap.docs
-          .map((docSnap) => {
-            const d = docSnap.data();
-            const cleanedDays = sanitizeWorkoutDays(d.days);
-            const createdAtMs = d.createdAt?.toMillis ? d.createdAt.toMillis() : 0;
-            const updatedAtMs = d.updatedAt?.toMillis ? d.updatedAt.toMillis() : createdAtMs;
-            return {
-              id: docSnap.id,
-              userId: String(d.userId || uid),
-              name: String(d.name || 'Mój plan').trim().slice(0, 100) || 'Mój plan',
-              notes: String(d.notes || '').slice(0, 600),
-              days: cleanedDays,
-              createdAtMs,
-              updatedAtMs,
-            };
-          })
-          .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+        let foundCalendarDoc = false;
+        const list: WorkoutPlan[] = [];
+        for (const docSnap of snap.docs) {
+          const d = docSnap.data();
+          if (docSnap.id === CALENDAR_STORE_DOC_ID) {
+            foundCalendarDoc = true;
+            const firstEntry = Array.isArray(d.days) && d.days.length > 0 ? d.days[0] : null;
+            setFirestoreTrainingCalendar(
+              sanitizeTrainingCalendarState(
+                firstEntry && typeof firstEntry === 'object' ? firstEntry : null,
+                todayKey
+              )
+            );
+            continue;
+          }
+          const cleanedDays = sanitizeWorkoutDays(d.days);
+          const createdAtMs = d.createdAt?.toMillis ? d.createdAt.toMillis() : 0;
+          const updatedAtMs = d.updatedAt?.toMillis ? d.updatedAt.toMillis() : createdAtMs;
+          list.push({
+            id: docSnap.id,
+            userId: String(d.userId || uid),
+            name: String(d.name || 'Mój plan').trim().slice(0, 100) || 'Mój plan',
+            notes: String(d.notes || '').slice(0, 600),
+            days: cleanedDays,
+            createdAtMs,
+            updatedAtMs,
+          });
+        }
+        if (!foundCalendarDoc) {
+          setFirestoreTrainingCalendar(createDefaultTrainingCalendarState(todayKey));
+        }
+        list.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
         setWorkoutPlans(list);
         setWorkoutPlansLoaded(true);
       },
@@ -554,7 +620,7 @@ export function useAppData() {
     );
 
     const adaptPath = `users/${uid}/workoutAdaptations`;
-    const adaptQuery = query(collection(db, adaptPath), where('userId', '==', uid), limit(60));
+    const adaptQuery = query(collection(db, adaptPath), where('userId', '==', uid), limit(365));
     const unsubAdapt = onSnapshot(
       adaptQuery,
       (snap) => {
@@ -562,17 +628,18 @@ export function useAppData() {
         const map: Record<string, WorkoutAdaptation> = {};
         for (const docSnap of snap.docs) {
           const d = docSnap.data();
+          const normalizedKey = normalizeDateKey(d.dateKey || docSnap.id, todayKey);
           map[docSnap.id] = {
             id: docSnap.id,
             userId: String(d.userId || uid),
-            dateKey: String(d.dateKey || docSnap.id),
+            dateKey: normalizedKey,
             baseDayName: String(d.baseDayName || ''),
-            intensityLevel: d.intensityLevel || 'umiarkowana',
+            intensityLevel: normalizeIntensityLevel(d.intensityLevel),
             rationale: String(d.rationale || ''),
             nutritionContext: String(d.nutritionContext || ''),
             sleepContext: String(d.sleepContext || ''),
-            adaptedExercises: Array.isArray(d.adaptedExercises) ? d.adaptedExercises : [],
-            status: d.status || 'proposed',
+            adaptedExercises: sanitizeAdaptedExercises(d.adaptedExercises),
+            status: d.status === 'accepted' || d.status === 'completed' ? d.status : 'proposed',
           };
         }
         setAdaptations(map);
@@ -586,7 +653,7 @@ export function useAppData() {
     const stepsQuery = query(
       collection(db, stepsPath),
       where('userId', '==', uid),
-      limit(60)
+      limit(365)
     );
     const unsubSteps = onSnapshot(
       stepsQuery,
@@ -595,7 +662,7 @@ export function useAppData() {
         const map: Record<string, number> = {};
         snap.docs.forEach((docSnap) => {
           const d = docSnap.data();
-          const key = String(d.dateKey || docSnap.id);
+          const key = normalizeDateKey(d.dateKey || docSnap.id, todayKey);
           map[key] = clampSteps(Number(d.steps) || 0);
         });
         setFirestoreDailySteps(map);
@@ -636,13 +703,53 @@ export function useAppData() {
         const map: Record<string, DailyDayType> = {};
         snap.docs.forEach((docSnap) => {
           const d = docSnap.data() as Partial<DailyDayType>;
-          const key = String(d.dateKey || docSnap.id);
+          const key = normalizeDateKey(d.dateKey || docSnap.id, todayKey);
           map[key] = normalizeDailyDayType(d, uid, key);
         });
         setFirestoreDailyDayTypes(map);
       },
       (error) => {
         if (active) handleFirestoreError(error, OperationType.LIST, dayTypesPath);
+      }
+    );
+
+    // Direct listener for today's dayType so limit(60) never hides today's toggle state
+    const todayDayTypePath = `users/${uid}/dailyDayTypes/${todayKey}`;
+    const todayDayTypeDocRef = doc(db, 'users', uid, 'dailyDayTypes', todayKey);
+    const unsubTodayDayType = onSnapshot(
+      todayDayTypeDocRef,
+      (snap) => {
+        if (!active) return;
+        setHasExplicitTodayDayType(snap.exists());
+        const pending = pendingDayTypeWriteRef.current;
+        const isPendingActive = Boolean(
+          pending && pending.dateKey === todayKey && Date.now() < pending.expiresAtMs
+        );
+        const normalized = snap.exists()
+          ? normalizeDailyDayType(snap.data() as Partial<DailyDayType>, uid, todayKey)
+          : createDefaultDailyDayType(uid, todayKey);
+
+        if (isPendingActive && pending) {
+          if (normalized.dayType === pending.expectedDayType && !snap.metadata.hasPendingWrites) {
+            pendingDayTypeWriteRef.current = null;
+            setFirestoreTodayDayType(normalized);
+          } else if (normalized.dayType !== pending.expectedDayType) {
+            setFirestoreTodayDayType({
+              ...normalized,
+              dayType: pending.expectedDayType,
+            });
+          } else {
+            setFirestoreTodayDayType(normalized);
+          }
+        } else {
+          if (pending && (pending.dateKey !== todayKey || Date.now() >= pending.expiresAtMs)) {
+            pendingDayTypeWriteRef.current = null;
+          }
+          setFirestoreTodayDayType(normalized);
+        }
+      },
+      (error) => {
+        if (active) handleFirestoreError(error, OperationType.GET, todayDayTypePath);
       }
     );
 
@@ -655,12 +762,16 @@ export function useAppData() {
         const list: ExerciseLibraryItem[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
           const rawGroup = String(d.muscleGroup || 'klatka') as MuscleGroup;
+          const name = String(d.name || 'Własne ćwiczenie');
+          const rawCue = String(d.cue || '');
+          const { equipment: parsedEquipment, cleanCue } = extractEquipmentFromCue(rawCue);
           return {
             id: docSnap.id,
             userId: String(d.userId || uid),
-            name: String(d.name || 'Własne ćwiczenie'),
+            name,
             muscleGroup: VALID_MUSCLE_GROUPS.has(rawGroup) ? rawGroup : 'klatka',
-            cue: String(d.cue || ''),
+            equipment: inferExerciseEquipment(name, rawCue, parsedEquipment),
+            cue: cleanCue,
             defaultReps: String(d.defaultReps || '8-12'),
             defaultSets: Math.max(1, Math.min(20, Number(d.defaultSets) || 3)),
             defaultRestSec: Math.max(15, Math.min(600, Number(d.defaultRestSec) || 90)),
@@ -719,12 +830,12 @@ export function useAppData() {
             userId: String(d.userId || uid),
             exerciseKey,
             exerciseName: String(d.exerciseName || 'Ćwiczenie'),
-            lastWeightKg: Number(d.lastWeightKg) || 0,
-            lastReps: Math.max(1, Math.round(Number(d.lastReps) || 1)),
-            lastDateKey: String(d.lastDateKey || todayKey),
-            prWeightKg: Number(d.prWeightKg) || 0,
-            prReps: Math.max(1, Math.round(Number(d.prReps) || 1)),
-            prDateKey: String(d.prDateKey || todayKey),
+            lastWeightKg: safeFiniteNumber(d.lastWeightKg, 0, 0, 600, 2),
+            lastReps: safeFiniteNumber(d.lastReps, 1, 1, 500, 0),
+            lastDateKey: normalizeDateKey(d.lastDateKey, todayKey),
+            prWeightKg: safeFiniteNumber(d.prWeightKg, 0, 0, 600, 2),
+            prReps: safeFiniteNumber(d.prReps, 1, 1, 500, 0),
+            prDateKey: normalizeDateKey(d.prDateKey, todayKey),
             recentSets: Array.isArray(d.recentSets) ? d.recentSets.slice(0, 30) : [],
           };
         }
@@ -830,7 +941,7 @@ export function useAppData() {
             return {
               id: docSnap.id,
               userId: String(d.userId || uid),
-              dateKey: String(d.dateKey || docSnap.id),
+              dateKey: normalizeDateKey(d.dateKey || docSnap.id, todayKey),
               weightKg: clampWeightKg(Number(d.weightKg)),
             };
           })
@@ -872,7 +983,7 @@ export function useAppData() {
     const calorieAdjQuery = query(
       collection(db, calorieAdjPath),
       where('userId', '==', uid),
-      limit(30)
+      limit(60)
     );
     const unsubCalorieAdjustments = onSnapshot(
       calorieAdjQuery,
@@ -906,6 +1017,7 @@ export function useAppData() {
       unsubSteps();
       unsubHydration();
       unsubDayType();
+      unsubTodayDayType();
       unsubCustomExercises();
       unsubChat();
       unsubExerciseStats();
@@ -915,7 +1027,7 @@ export function useAppData() {
       unsubExerciseNotes();
       unsubCalorieAdjustments();
     };
-  }, [authReady, firebaseUser, isDemoMode, todayKey]);
+  }, [authReady, firebaseUser, isDemoMode, todayKey, verificationTick]);
 
   // Active state resolved for either Demo Mode or Live Firestore
   const activeProfile = isDemoMode ? demoState.profile : profile;
@@ -934,7 +1046,11 @@ export function useAppData() {
   const activeSleepLogs = isDemoMode ? demoState.sleepLogs : sleepLogs;
   const activeAdaptations = isDemoMode ? demoState.adaptations : adaptations;
   const activeDailyStepsByDate = isDemoMode ? demoState.dailySteps : firestoreDailySteps;
-  const activeDailyDayTypesByDate = isDemoMode ? demoState.dailyDayTypes : firestoreDailyDayTypes;
+  const activeDailyDayTypesByDate = useMemo<Record<string, DailyDayType>>(() => {
+    if (isDemoMode) return demoState.dailyDayTypes;
+    if (!firestoreTodayDayType) return firestoreDailyDayTypes;
+    return { ...firestoreDailyDayTypes, [todayKey]: firestoreTodayDayType };
+  }, [demoState.dailyDayTypes, firestoreDailyDayTypes, firestoreTodayDayType, isDemoMode, todayKey]);
   const activeCalorieAdjustmentsByDate = isDemoMode
     ? demoState.dailyCalorieAdjustments
     : firestoreCalorieAdjustments;
@@ -947,9 +1063,19 @@ export function useAppData() {
   }, [demoState.dailyHydration, demoState.profile.userId, firebaseUser?.uid, firestoreTodayHydration, isDemoMode, todayKey]);
   const todayDayType = useMemo<DailyDayType>(() => {
     const uid = isDemoMode ? demoState.profile.userId : firebaseUser?.uid || '';
-    const raw = activeDailyDayTypesByDate[todayKey];
+    const raw = isDemoMode
+      ? demoState.dailyDayTypes[todayKey]
+      : firestoreTodayDayType ?? firestoreDailyDayTypes[todayKey];
     return normalizeDailyDayType(raw, uid, todayKey);
-  }, [activeDailyDayTypesByDate, demoState.profile.userId, firebaseUser?.uid, isDemoMode, todayKey]);
+  }, [
+    demoState.dailyDayTypes,
+    demoState.profile.userId,
+    firebaseUser?.uid,
+    firestoreDailyDayTypes,
+    firestoreTodayDayType,
+    isDemoMode,
+    todayKey,
+  ]);
   const activeCustomExercises = isDemoMode ? demoState.customExercises : customExercises;
   const activeCustomQuickProducts = isDemoMode ? demoState.customQuickProducts : customQuickProducts;
   const activeFavoriteMeals = isDemoMode ? demoState.favoriteMeals : favoriteMeals;
@@ -957,6 +1083,9 @@ export function useAppData() {
   const activeExerciseStats = isDemoMode ? demoState.exerciseStats : exerciseStats;
   const activeWeightLogs = isDemoMode ? demoState.weightLogs : weightLogs;
   const activeExerciseNotes = isDemoMode ? demoState.exerciseNotes : exerciseNotes;
+  const activeTrainingCalendar = isDemoMode
+    ? demoState.trainingCalendar
+    : firestoreTrainingCalendar;
 
   const yesterdayKey = useMemo(() => getYesterdayDateKey(todayKey), [todayKey]);
 
@@ -1000,7 +1129,8 @@ export function useAppData() {
     if (auth.currentUser) {
       await auth.currentUser.reload();
       await auth.currentUser.getIdToken(true);
-      setFirebaseUser({ ...auth.currentUser } as User);
+      setFirebaseUser(auth.currentUser);
+      setVerificationTick((tick) => tick + 1);
     }
   }, []);
 
@@ -1010,7 +1140,9 @@ export function useAppData() {
       return;
     }
     await signOut(auth);
+    bootstrapPromiseRef.current = null;
     pendingAutopilotWriteRef.current = null;
+    pendingDayTypeWriteRef.current = null;
     setProfile(null);
     setWorkoutPlans([]);
     setWorkoutPlansLoaded(false);
@@ -1020,6 +1152,9 @@ export function useAppData() {
     setFirestoreDailySteps({});
     setFirestoreTodayHydration(null);
     setFirestoreDailyDayTypes({});
+    setFirestoreTodayDayType(null);
+    setHasExplicitTodayDayType(false);
+    setFirestoreTrainingCalendar(createDefaultTrainingCalendarState());
     setFirestoreCalorieAdjustments({});
     setCustomExercises([]);
     setCustomQuickProducts([]);
@@ -1033,6 +1168,106 @@ export function useAppData() {
   const enterDemoMode = useCallback(() => {
     setIsDemoMode(true);
   }, []);
+
+  // Ensures parent users/{uid} document exists before subcollection writes (required by Firestore security rules)
+  const ensureUserProfileDoc = useCallback(async (): Promise<void> => {
+    if (!firebaseUser) return;
+    if (bootstrapPromiseRef.current) {
+      await bootstrapPromiseRef.current;
+    }
+    const uid = firebaseUser.uid;
+    const userDocRef = doc(db, 'users', uid);
+    const snap = await getDoc(userDocRef);
+    if (!snap.exists()) {
+      const safeEmail =
+        firebaseUser.email && firebaseUser.email.trim().length >= 3
+          ? firebaseUser.email.trim()
+          : profile?.email && profile.email.trim().length >= 3
+            ? profile.email.trim()
+            : 'user@formaai.pl';
+      const safeDisplayName =
+        String(
+          profile?.displayName ||
+            firebaseUser.displayName ||
+            safeEmail.split('@')[0] ||
+            'Sportowiec'
+        )
+          .trim()
+          .slice(0, 80) || 'Sportowiec';
+      const baseDefaults = createDefaultProfile(uid, safeDisplayName, safeEmail);
+      await setDoc(
+        userDocRef,
+        stripUndefinedDeep({
+          ...baseDefaults,
+          userId: uid,
+          displayName: safeDisplayName,
+          email: safeEmail,
+          activePlanId: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        { merge: true }
+      );
+    }
+  }, [firebaseUser, profile?.displayName, profile?.email]);
+
+  // Safely upserts fields on users/{uid} using setDoc(..., { merge: true }) and creates the full profile if missing
+  const upsertUserProfileFields = useCallback(
+    async (
+      patch: Record<string, unknown>,
+      previousProfile?: UserProfile | null
+    ): Promise<void> => {
+      if (!firebaseUser) return;
+      if (bootstrapPromiseRef.current) {
+        await bootstrapPromiseRef.current;
+      }
+      const uid = firebaseUser.uid;
+      const userDocRef = doc(db, 'users', uid);
+      const existingSnap = await getDoc(userDocRef);
+      if (existingSnap.exists()) {
+        const cleanPatch = stripUndefinedDeep({
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(userDocRef, cleanPatch, { merge: true });
+      } else {
+        const fallbackProf = previousProfile ?? profile;
+        const safeEmail =
+          firebaseUser.email && firebaseUser.email.trim().length >= 3
+            ? firebaseUser.email.trim()
+            : fallbackProf?.email && fallbackProf.email.trim().length >= 3
+              ? fallbackProf.email.trim()
+              : 'user@formaai.pl';
+        const safeDisplayName =
+          String(
+            fallbackProf?.displayName ||
+              firebaseUser.displayName ||
+              safeEmail.split('@')[0] ||
+              'Sportowiec'
+          )
+            .trim()
+            .slice(0, 80) || 'Sportowiec';
+        const baseDefaults = createDefaultProfile(uid, safeDisplayName, safeEmail);
+        await setDoc(
+          userDocRef,
+          stripUndefinedDeep({
+            ...baseDefaults,
+            ...patch,
+            userId: uid,
+            displayName:
+              typeof patch.displayName === 'string' && patch.displayName.trim()
+                ? patch.displayName.trim().slice(0, 80)
+                : safeDisplayName,
+            email: safeEmail,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+      }
+    },
+    [firebaseUser, profile]
+  );
 
   // Data Mutations
   const updateProfileGoals = useCallback(
@@ -1218,18 +1453,20 @@ export function useAppData() {
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}`;
       try {
-        await updateDoc(
-          doc(db, 'users', firebaseUser.uid),
-          stripUndefinedDeep({
-            ...sanitized,
-            updatedAt: serverTimestamp(),
-          })
-        );
+        await upsertUserProfileFields(sanitized);
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [activeDailyStepsByDate, activeProfile, activeWeightLogs, firebaseUser, isDemoMode, todayKey]
+    [
+      activeDailyStepsByDate,
+      activeProfile,
+      activeWeightLogs,
+      firebaseUser,
+      isDemoMode,
+      todayKey,
+      upsertUserProfileFields,
+    ]
   );
 
   const toggleIncludeStepsInBudget = useCallback(
@@ -1244,17 +1481,17 @@ export function useAppData() {
       }
 
       if (!firebaseUser) return;
+      const previousProfile = profile;
+      setProfile((prev) => (prev ? { ...prev, includeStepsInCalorieBudget: nextValue } : prev));
       const path = `users/${firebaseUser.uid}`;
       try {
-        await updateDoc(doc(db, 'users', firebaseUser.uid), {
-          includeStepsInCalorieBudget: nextValue,
-          updatedAt: serverTimestamp(),
-        });
+        await upsertUserProfileFields({ includeStepsInCalorieBudget: nextValue }, previousProfile);
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        if (previousProfile) setProfile(previousProfile);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode]
+    [firebaseUser, isDemoMode, profile, upsertUserProfileFields]
   );
 
   const updateNeonTheme = useCallback(
@@ -1271,20 +1508,19 @@ export function useAppData() {
         return;
       }
 
+      const previousProfile = profile;
       setProfile((prev) => (prev ? { ...prev, neonTheme: cleanTheme } : prev));
 
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}`;
       try {
-        await updateDoc(doc(db, 'users', firebaseUser.uid), {
-          neonTheme: cleanTheme,
-          updatedAt: serverTimestamp(),
-        });
+        await upsertUserProfileFields({ neonTheme: cleanTheme }, previousProfile);
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        if (previousProfile) setProfile(previousProfile);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode]
+    [firebaseUser, isDemoMode, profile, upsertUserProfileFields]
   );
 
   const activateDeloadMode = useCallback(
@@ -1299,23 +1535,19 @@ export function useAppData() {
         return;
       }
 
+      const previousProfile = profile;
       setProfile((prev) => (prev ? { ...prev, deloadMode: nextDeload } : prev));
 
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}`;
       try {
-        await updateDoc(
-          doc(db, 'users', firebaseUser.uid),
-          stripUndefinedDeep({
-            deloadMode: nextDeload,
-            updatedAt: serverTimestamp(),
-          })
-        );
+        await upsertUserProfileFields({ deloadMode: nextDeload }, previousProfile);
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        if (previousProfile) setProfile(previousProfile);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode, todayKey]
+    [firebaseUser, isDemoMode, profile, todayKey, upsertUserProfileFields]
   );
 
   const deactivateDeloadMode = useCallback(async () => {
@@ -1332,22 +1564,25 @@ export function useAppData() {
       return;
     }
 
+    const previousProfile = profile;
     setProfile((prev) => (prev ? { ...prev, deloadMode: nextDeload } : prev));
 
     if (!firebaseUser) return;
     const path = `users/${firebaseUser.uid}`;
     try {
-      await updateDoc(
-        doc(db, 'users', firebaseUser.uid),
-        stripUndefinedDeep({
-          deloadMode: nextDeload,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      await upsertUserProfileFields({ deloadMode: nextDeload }, previousProfile);
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      if (previousProfile) setProfile(previousProfile);
+      handleFirestoreError(error, OperationType.WRITE, path);
     }
-  }, [demoState.profile.deloadMode, firebaseUser, isDemoMode, profile?.deloadMode, todayKey]);
+  }, [
+    demoState.profile.deloadMode,
+    firebaseUser,
+    isDemoMode,
+    profile,
+    todayKey,
+    upsertUserProfileFields,
+  ]);
 
   const persistAutopilotProfilePatch = useCallback(
     async (
@@ -1356,56 +1591,16 @@ export function useAppData() {
     ) => {
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
-      const userDocRef = doc(db, 'users', uid);
       const path = `users/${uid}`;
 
       pendingAutopilotWriteRef.current = {
         expectedEnabled: patch.autopilotEnabled,
         optimisticPatch: patch,
-        expiresAtMs: Date.now() + 8000,
+        expiresAtMs: Date.now() + 15_000,
       };
 
       try {
-        const existingSnap = await getDoc(userDocRef);
-        if (existingSnap.exists()) {
-          const cleanPatch = stripUndefinedDeep({
-            ...patch,
-            updatedAt: serverTimestamp(),
-          });
-          await setDoc(userDocRef, cleanPatch, {
-            mergeFields: Object.keys(cleanPatch),
-          });
-        } else {
-          const safeEmail =
-            firebaseUser.email && firebaseUser.email.trim().length >= 3
-              ? firebaseUser.email.trim()
-              : previousProfile?.email && previousProfile.email.trim().length >= 3
-                ? previousProfile.email.trim()
-                : 'user@formaai.pl';
-          const safeDisplayName =
-            String(
-              previousProfile?.displayName ||
-                firebaseUser.displayName ||
-                safeEmail.split('@')[0] ||
-                'Sportowiec'
-            )
-              .trim()
-              .slice(0, 80) || 'Sportowiec';
-          const baseDefaults = createDefaultProfile(uid, safeDisplayName, safeEmail);
-          await setDoc(
-            userDocRef,
-            stripUndefinedDeep({
-              ...baseDefaults,
-              ...patch,
-              userId: uid,
-              displayName: safeDisplayName,
-              email: safeEmail,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }),
-            { merge: true }
-          );
-        }
+        await upsertUserProfileFields(patch, previousProfile);
       } catch (error) {
         pendingAutopilotWriteRef.current = null;
         if (previousProfile) {
@@ -1414,7 +1609,7 @@ export function useAppData() {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser]
+    [firebaseUser, upsertUserProfileFields]
   );
 
   const applyAutopilotSyncResult = useCallback(
@@ -1539,35 +1734,39 @@ export function useAppData() {
       }
 
       if (!firebaseUser) return;
-      const docRef = doc(db, 'users', firebaseUser.uid, 'dailySteps', todayKey);
-      const path = `users/${firebaseUser.uid}/dailySteps/${todayKey}`;
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const docRef = doc(db, 'users', firebaseUser.uid, 'dailySteps', safeTodayKey);
+      const path = `users/${firebaseUser.uid}/dailySteps/${safeTodayKey}`;
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(docRef);
         if (existing.exists()) {
-          await updateDoc(
+          await setDoc(
             docRef,
             stripUndefinedDeep({
               steps: safeSteps,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           await setDoc(
             docRef,
             stripUndefinedDeep({
               userId: firebaseUser.uid,
-              dateKey: normalizeDateKey(todayKey, todayKey),
+              dateKey: safeTodayKey,
               steps: safeSteps,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode, todayKey]
+    [ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
   );
 
   const addTodaySteps = useCallback(
@@ -1606,25 +1805,28 @@ export function useAppData() {
 
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
-      const docRef = doc(db, 'users', uid, 'dailyHydration', todayKey);
-      const path = `users/${uid}/dailyHydration/${todayKey}`;
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const docRef = doc(db, 'users', uid, 'dailyHydration', safeTodayKey);
+      const path = `users/${uid}/dailyHydration/${safeTodayKey}`;
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(docRef);
         if (existing.exists()) {
-          await updateDoc(
+          await setDoc(
             docRef,
             stripUndefinedDeep({
               waterMl: nextWaterMl,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
-          const base = createDefaultDailyHydration(uid, todayKey);
+          const base = createDefaultDailyHydration(uid, safeTodayKey);
           await setDoc(
             docRef,
             stripUndefinedDeep({
               userId: base.userId,
-              dateKey: base.dateKey,
+              dateKey: safeTodayKey,
               waterMl: nextWaterMl,
               waterGoalMl: base.waterGoalMl,
               caffeineLogs: base.caffeineLogs,
@@ -1634,14 +1836,15 @@ export function useAppData() {
               wpcMealId: base.wpcMealId,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode, todayHydration.waterMl, todayKey]
+    [ensureUserProfileDoc, firebaseUser, isDemoMode, todayHydration.waterMl, todayKey]
   );
 
   const addTodayCaffeine = useCallback(
@@ -1672,27 +1875,30 @@ export function useAppData() {
 
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
-      const docRef = doc(db, 'users', uid, 'dailyHydration', todayKey);
-      const path = `users/${uid}/dailyHydration/${todayKey}`;
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const docRef = doc(db, 'users', uid, 'dailyHydration', safeTodayKey);
+      const path = `users/${uid}/dailyHydration/${safeTodayKey}`;
       const nextLogs = [...todayHydration.caffeineLogs, entry].slice(-MAX_CAFFEINE_LOGS_PER_DAY);
 
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(docRef);
         if (existing.exists()) {
-          await updateDoc(
+          await setDoc(
             docRef,
             stripUndefinedDeep({
               caffeineLogs: nextLogs,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
-          const base = createDefaultDailyHydration(uid, todayKey);
+          const base = createDefaultDailyHydration(uid, safeTodayKey);
           await setDoc(
             docRef,
             stripUndefinedDeep({
               userId: base.userId,
-              dateKey: base.dateKey,
+              dateKey: safeTodayKey,
               waterMl: base.waterMl,
               waterGoalMl: base.waterGoalMl,
               caffeineLogs: nextLogs,
@@ -1702,14 +1908,15 @@ export function useAppData() {
               wpcMealId: base.wpcMealId,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode, todayHydration.caffeineLogs, todayKey]
+    [ensureUserProfileDoc, firebaseUser, isDemoMode, todayHydration.caffeineLogs, todayKey]
   );
 
   const toggleTodaySupplement = useCallback(
@@ -1762,14 +1969,16 @@ export function useAppData() {
 
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
-      const docRef = doc(db, 'users', uid, 'dailyHydration', todayKey);
-      const path = `users/${uid}/dailyHydration/${todayKey}`;
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const docRef = doc(db, 'users', uid, 'dailyHydration', safeTodayKey);
+      const path = `users/${uid}/dailyHydration/${safeTodayKey}`;
 
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(docRef);
         const current = existing.exists()
-          ? normalizeDailyHydration(existing.data() as Partial<DailyHydration>, uid, todayKey)
-          : createDefaultDailyHydration(uid, todayKey);
+          ? normalizeDailyHydration(existing.data() as Partial<DailyHydration>, uid, safeTodayKey)
+          : createDefaultDailyHydration(uid, safeTodayKey);
 
         let nextCreatine = current.creatineTaken;
         let nextCitrulline = current.citrullineTaken;
@@ -1786,13 +1995,13 @@ export function useAppData() {
           const turningOn = !current.wpcTaken;
           if (turningOn) {
             const mealId = makeSafeId('wpc');
-            const wpcMeal = createWpcMealInput(todayKey);
+            const wpcMeal = createWpcMealInput(safeTodayKey);
             const mealDocRef = doc(db, 'users', uid, 'meals', mealId);
             batch.set(
               mealDocRef,
               stripUndefinedDeep({
                 userId: uid,
-                dateKey: normalizeDateKey(wpcMeal.dateKey, todayKey),
+                dateKey: safeTodayKey,
                 mealType: wpcMeal.mealType,
                 title: wpcMeal.title,
                 rawInput: wpcMeal.rawInput,
@@ -1805,7 +2014,8 @@ export function useAppData() {
                 aiNotes: wpcMeal.aiNotes,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
-              })
+              }),
+              { merge: true }
             );
             nextWpc = true;
             nextWpcMealId = mealId;
@@ -1823,7 +2033,7 @@ export function useAppData() {
         }
 
         if (existing.exists()) {
-          batch.update(
+          batch.set(
             docRef,
             stripUndefinedDeep({
               creatineTaken: nextCreatine,
@@ -1831,14 +2041,15 @@ export function useAppData() {
               wpcTaken: nextWpc,
               wpcMealId: nextWpcMealId,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           batch.set(
             docRef,
             stripUndefinedDeep({
               userId: uid,
-              dateKey: normalizeDateKey(todayKey, todayKey),
+              dateKey: safeTodayKey,
               waterMl: current.waterMl,
               waterGoalMl: current.waterGoalMl,
               caffeineLogs: current.caffeineLogs,
@@ -1848,7 +2059,8 @@ export function useAppData() {
               wpcMealId: nextWpcMealId,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
 
@@ -1857,12 +2069,12 @@ export function useAppData() {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode, todayKey]
+    [ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
   );
 
   const setActiveDayIndex = useCallback(
     async (index: number) => {
-      const safeIndex = Math.max(0, Math.min(13, Math.round(index)));
+      const safeIndex = safeFiniteNumber(index, 0, 0, 13, 0);
       if (isDemoMode) {
         setDemoState((prev) => ({
           ...prev,
@@ -1877,34 +2089,34 @@ export function useAppData() {
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}`;
       try {
-        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        await upsertUserProfileFields({
           activeDayIndex: safeIndex,
           nextWorkoutIndex: safeIndex,
-          updatedAt: serverTimestamp(),
         });
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode]
+    [firebaseUser, isDemoMode, upsertUserProfileFields]
   );
 
   const setTodayDayType = useCallback(
     async (nextDayType: DayType) => {
       const safeDayType = normalizeDayType(nextDayType);
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
 
       if (isDemoMode) {
         setDemoState((prev) => {
           const current = normalizeDailyDayType(
-            prev.dailyDayTypes[todayKey],
+            prev.dailyDayTypes[safeTodayKey],
             prev.profile.userId,
-            todayKey
+            safeTodayKey
           );
           return {
             ...prev,
             dailyDayTypes: {
               ...prev.dailyDayTypes,
-              [todayKey]: {
+              [safeTodayKey]: {
                 ...current,
                 dayType: safeDayType,
               },
@@ -1916,38 +2128,78 @@ export function useAppData() {
 
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
-      const docRef = doc(db, 'users', uid, 'dailyDayTypes', todayKey);
-      const path = `users/${uid}/dailyDayTypes/${todayKey}`;
+      const docRef = doc(db, 'users', uid, 'dailyDayTypes', safeTodayKey);
+      const path = `users/${uid}/dailyDayTypes/${safeTodayKey}`;
+
+      const previousTodayDayType = firestoreTodayDayType;
+      const optimisticEntry: DailyDayType = {
+        ...normalizeDailyDayType(
+          firestoreTodayDayType ?? firestoreDailyDayTypes[safeTodayKey],
+          uid,
+          safeTodayKey
+        ),
+        dayType: safeDayType,
+      };
+
+      pendingDayTypeWriteRef.current = {
+        dateKey: safeTodayKey,
+        expectedDayType: safeDayType,
+        expiresAtMs: Date.now() + 15_000,
+      };
+      setFirestoreTodayDayType(optimisticEntry);
+      setFirestoreDailyDayTypes((prev) => ({
+        ...prev,
+        [safeTodayKey]: optimisticEntry,
+      }));
+
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(docRef);
         if (existing.exists()) {
-          await updateDoc(
+          await setDoc(
             docRef,
             stripUndefinedDeep({
               dayType: safeDayType,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
-          const base = createDefaultDailyDayType(uid, todayKey);
+          const base = createDefaultDailyDayType(uid, safeTodayKey);
           await setDoc(
             docRef,
             stripUndefinedDeep({
               userId: base.userId,
-              dateKey: base.dateKey,
+              dateKey: safeTodayKey,
               dayType: safeDayType,
               workoutCompleted: base.workoutCompleted,
               completedVariantName: base.completedVariantName,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
+        pendingDayTypeWriteRef.current = null;
+        setFirestoreTodayDayType(previousTodayDayType);
+        if (previousTodayDayType) {
+          setFirestoreDailyDayTypes((prev) => ({
+            ...prev,
+            [safeTodayKey]: previousTodayDayType,
+          }));
+        }
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode, todayKey]
+    [
+      ensureUserProfileDoc,
+      firebaseUser,
+      firestoreDailyDayTypes,
+      firestoreTodayDayType,
+      isDemoMode,
+      todayKey,
+    ]
   );
 
   const completeWorkoutAndAdvanceQueue = useCallback(
@@ -1955,7 +2207,7 @@ export function useAppData() {
       totalDays: number,
       completedVariantName: string
     ): Promise<{ advanced: boolean; nextIndex: number }> => {
-      const safeTotal = Math.max(1, Math.min(14, Math.floor(totalDays)));
+      const safeTotal = safeFiniteNumber(totalDays, 1, 1, 14, 0);
       const currentIdx = normalizeWorkoutIndex(
         activeProfile?.nextWorkoutIndex ?? activeProfile?.activeDayIndex ?? 0,
         safeTotal
@@ -1967,13 +2219,14 @@ export function useAppData() {
 
       const nextIndex = getNextWorkoutIndex(currentIdx, safeTotal);
       const cleanName = String(completedVariantName || '').trim().slice(0, 100);
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
 
       if (isDemoMode) {
         setDemoState((prev) => {
           const currentDayState = normalizeDailyDayType(
-            prev.dailyDayTypes[todayKey],
+            prev.dailyDayTypes[safeTodayKey],
             prev.profile.userId,
-            todayKey
+            safeTodayKey
           );
           return {
             ...prev,
@@ -1984,7 +2237,7 @@ export function useAppData() {
             },
             dailyDayTypes: {
               ...prev.dailyDayTypes,
-              [todayKey]: {
+              [safeTodayKey]: {
                 ...currentDayState,
                 dayType: 'training',
                 workoutCompleted: true,
@@ -2002,44 +2255,48 @@ export function useAppData() {
 
       const uid = firebaseUser.uid;
       const userDocRef = doc(db, 'users', uid);
-      const dayTypeDocRef = doc(db, 'users', uid, 'dailyDayTypes', todayKey);
-      const path = `users/${uid}/dailyDayTypes/${todayKey}`;
+      const dayTypeDocRef = doc(db, 'users', uid, 'dailyDayTypes', safeTodayKey);
+      const path = `users/${uid}/dailyDayTypes/${safeTodayKey}`;
 
       try {
+        await ensureUserProfileDoc();
         const existingDayType = await getDoc(dayTypeDocRef);
         const batch = writeBatch(db);
 
-        batch.update(
+        batch.set(
           userDocRef,
           stripUndefinedDeep({
             activeDayIndex: nextIndex,
             nextWorkoutIndex: nextIndex,
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
 
         if (existingDayType.exists()) {
-          batch.update(
+          batch.set(
             dayTypeDocRef,
             stripUndefinedDeep({
               dayType: 'training',
               workoutCompleted: true,
               completedVariantName: cleanName,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           batch.set(
             dayTypeDocRef,
             stripUndefinedDeep({
               userId: uid,
-              dateKey: normalizeDateKey(todayKey, todayKey),
+              dateKey: safeTodayKey,
               dayType: 'training',
               workoutCompleted: true,
               completedVariantName: cleanName,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
 
@@ -2050,11 +2307,21 @@ export function useAppData() {
         return { advanced: false, nextIndex: currentIdx };
       }
     },
-    [activeProfile?.activeDayIndex, activeProfile?.nextWorkoutIndex, firebaseUser, isDemoMode, todayDayType.dayType, todayKey]
+    [
+      activeProfile?.activeDayIndex,
+      activeProfile?.nextWorkoutIndex,
+      ensureUserProfileDoc,
+      firebaseUser,
+      isDemoMode,
+      todayDayType.dayType,
+      todayKey,
+    ]
   );
 
   const addMeal = useCallback(
-    async (mealInput: Omit<MealEntry, 'id' | 'userId' | 'createdAtMs'>) => {
+    async (
+      mealInput: Omit<MealEntry, 'id' | 'userId' | 'createdAtMs'>
+    ): Promise<MealEntry | null> => {
       const mealId = makeSafeId('meal');
       const uid = isDemoMode ? demoState.profile.userId : firebaseUser?.uid || '';
       const cleanMeal: MealEntry = {
@@ -2079,12 +2346,13 @@ export function useAppData() {
           ...prev,
           meals: [cleanMeal, ...prev.meals],
         }));
-        return;
+        return cleanMeal;
       }
 
-      if (!firebaseUser) return;
+      if (!firebaseUser) return null;
       const path = `users/${firebaseUser.uid}/meals/${mealId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'meals', mealId),
           stripUndefinedDeep({
@@ -2102,13 +2370,76 @@ export function useAppData() {
             aiNotes: cleanMeal.aiNotes,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
+        return cleanMeal;
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
+        return null;
       }
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode, todayKey]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
+  );
+
+  const restoreMeal = useCallback(
+    async (meal: MealEntry) => {
+      const uid = isDemoMode ? demoState.profile.userId : firebaseUser?.uid || '';
+      const cleanId = String(meal.id || makeSafeId('meal')).trim();
+      const restored: MealEntry = {
+        id: cleanId,
+        userId: uid,
+        dateKey: normalizeDateKey(meal.dateKey, todayKey),
+        mealType: normalizeMealType(meal.mealType),
+        title: String(meal.title ?? '').trim().slice(0, 120) || 'Posiłek',
+        rawInput: String(meal.rawInput ?? '').trim().slice(0, 1000),
+        source: normalizeMealSource(meal.source),
+        aiNotes: String(meal.aiNotes ?? '').trim().slice(0, 600),
+        ingredients: sanitizeMealIngredients(meal.ingredients),
+        totalCalories: safeFiniteNumber(meal.totalCalories, 0, 0, 10000, 0),
+        totalProtein: safeFiniteNumber(meal.totalProtein, 0, 0, 600, 1),
+        totalCarbs: safeFiniteNumber(meal.totalCarbs, 0, 0, 1200, 1),
+        totalFat: safeFiniteNumber(meal.totalFat, 0, 0, 500, 1),
+        createdAtMs: Number.isFinite(meal.createdAtMs) ? meal.createdAtMs : Date.now(),
+      };
+
+      if (isDemoMode) {
+        setDemoState((prev) => ({
+          ...prev,
+          meals: [restored, ...prev.meals.filter((m) => m.id !== cleanId)],
+        }));
+        return;
+      }
+
+      if (!firebaseUser) return;
+      const path = `users/${firebaseUser.uid}/meals/${cleanId}`;
+      try {
+        await ensureUserProfileDoc();
+        await setDoc(
+          doc(db, 'users', firebaseUser.uid, 'meals', cleanId),
+          stripUndefinedDeep({
+            userId: firebaseUser.uid,
+            dateKey: restored.dateKey,
+            mealType: restored.mealType,
+            title: restored.title,
+            rawInput: restored.rawInput,
+            source: restored.source,
+            ingredients: restored.ingredients,
+            totalCalories: restored.totalCalories,
+            totalProtein: restored.totalProtein,
+            totalCarbs: restored.totalCarbs,
+            totalFat: restored.totalFat,
+            aiNotes: restored.aiNotes,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
   );
 
   const deleteMeal = useCallback(
@@ -2150,20 +2481,16 @@ export function useAppData() {
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}`;
       try {
-        await updateDoc(
-          doc(db, 'users', firebaseUser.uid),
-          stripUndefinedDeep({
-            activePlanId: cleanId,
-            activeDayIndex: 0,
-            nextWorkoutIndex: 0,
-            updatedAt: serverTimestamp(),
-          })
-        );
+        await upsertUserProfileFields({
+          activePlanId: cleanId,
+          activeDayIndex: 0,
+          nextWorkoutIndex: 0,
+        });
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode]
+    [firebaseUser, isDemoMode, upsertUserProfileFields]
   );
 
   const createWorkoutPlan = useCallback(
@@ -2199,6 +2526,7 @@ export function useAppData() {
       if (!firebaseUser) return cleanPlan;
       const planPath = `users/${firebaseUser.uid}/workoutPlans/${planId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'workoutPlans', planId),
           stripUndefinedDeep({
@@ -2208,24 +2536,21 @@ export function useAppData() {
             days: cleanPlan.days,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
-        await updateDoc(
-          doc(db, 'users', firebaseUser.uid),
-          stripUndefinedDeep({
-            activePlanId: planId,
-            activeDayIndex: 0,
-            nextWorkoutIndex: 0,
-            updatedAt: serverTimestamp(),
-          })
-        );
+        await upsertUserProfileFields({
+          activePlanId: planId,
+          activeDayIndex: 0,
+          nextWorkoutIndex: 0,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, planPath);
         throw error;
       }
       return cleanPlan;
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, upsertUserProfileFields]
   );
 
   const updateWorkoutPlan = useCallback(
@@ -2249,21 +2574,38 @@ export function useAppData() {
       }
 
       if (!firebaseUser) return;
+      const docRef = doc(db, 'users', firebaseUser.uid, 'workoutPlans', cleanId);
       const path = `users/${firebaseUser.uid}/workoutPlans/${cleanId}`;
       try {
-        await updateDoc(
-          doc(db, 'users', firebaseUser.uid, 'workoutPlans', cleanId),
-          stripUndefinedDeep({
-            ...sanitized,
-            updatedAt: serverTimestamp(),
-          })
-        );
+        await ensureUserProfileDoc();
+        const existing = await getDoc(docRef);
+        if (existing.exists()) {
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              ...sanitized,
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        } else {
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              userId: firebaseUser.uid,
+              ...sanitized,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        }
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        handleFirestoreError(error, OperationType.WRITE, path);
         throw error;
       }
     },
-    [firebaseUser, isDemoMode]
+    [ensureUserProfileDoc, firebaseUser, isDemoMode]
   );
 
   const saveWorkoutPlan = useCallback(
@@ -2316,31 +2658,91 @@ export function useAppData() {
       try {
         await deleteDoc(doc(db, 'users', firebaseUser.uid, 'workoutPlans', cleanId));
         if (activePlanId === cleanId || activeProfile?.activePlanId === cleanId) {
-          await updateDoc(
-            doc(db, 'users', firebaseUser.uid),
-            stripUndefinedDeep({
-              activePlanId: nextActiveId,
-              activeDayIndex: 0,
-              nextWorkoutIndex: 0,
-              updatedAt: serverTimestamp(),
-            })
-          );
+          await upsertUserProfileFields({
+            activePlanId: nextActiveId,
+            activeDayIndex: 0,
+            nextWorkoutIndex: 0,
+          });
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
         throw error;
       }
     },
-    [activePlanId, activeProfile?.activePlanId, activeWorkoutPlans, firebaseUser, isDemoMode]
+    [
+      activePlanId,
+      activeProfile?.activePlanId,
+      activeWorkoutPlans,
+      firebaseUser,
+      isDemoMode,
+      upsertUserProfileFields,
+    ]
+  );
+
+  const restoreWorkoutPlan = useCallback(
+    async (plan: WorkoutPlan, makeActive = true) => {
+      const cleanId = String(plan.id || makeSafeId('plan')).trim();
+      const uid = isDemoMode ? demoState.profile.userId : firebaseUser?.uid || '';
+      const cleanDays = sanitizeWorkoutDays(plan.days);
+      const restored: WorkoutPlan = {
+        id: cleanId,
+        userId: uid,
+        name: String(plan.name ?? '').trim().slice(0, 100) || 'Przywrócony plan',
+        notes: String(plan.notes ?? '').trim().slice(0, 600),
+        days: cleanDays,
+        createdAtMs: Number.isFinite(plan.createdAtMs) ? plan.createdAtMs : Date.now(),
+        updatedAtMs: Date.now(),
+      };
+
+      if (isDemoMode) {
+        setDemoState((prev) => ({
+          ...prev,
+          plans: [restored, ...prev.plans.filter((p) => p.id !== cleanId)],
+          profile: makeActive
+            ? { ...prev.profile, activePlanId: cleanId, activeDayIndex: 0, nextWorkoutIndex: 0 }
+            : prev.profile,
+        }));
+        return;
+      }
+
+      if (!firebaseUser) return;
+      const path = `users/${firebaseUser.uid}/workoutPlans/${cleanId}`;
+      try {
+        await ensureUserProfileDoc();
+        await setDoc(
+          doc(db, 'users', firebaseUser.uid, 'workoutPlans', cleanId),
+          stripUndefinedDeep({
+            userId: firebaseUser.uid,
+            name: restored.name,
+            notes: restored.notes,
+            days: restored.days,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        if (makeActive) {
+          await upsertUserProfileFields({
+            activePlanId: cleanId,
+            activeDayIndex: 0,
+            nextWorkoutIndex: 0,
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, upsertUserProfileFields]
   );
 
   const saveTodayAdaptation = useCallback(
     async (input: Omit<WorkoutAdaptation, 'id' | 'userId' | 'dateKey' | 'status'>) => {
       const uid = isDemoMode ? demoState.profile.userId : firebaseUser?.uid || '';
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
       const clean: WorkoutAdaptation = {
-        id: todayKey,
+        id: safeTodayKey,
         userId: uid,
-        dateKey: todayKey,
+        dateKey: safeTodayKey,
         baseDayName: String(input.baseDayName ?? '').trim().slice(0, 100) || 'Dzisiejszy trening',
         intensityLevel: normalizeIntensityLevel(input.intensityLevel),
         rationale: String(input.rationale ?? '').trim().slice(0, 1200) || 'Dopasowano trening.',
@@ -2353,21 +2755,22 @@ export function useAppData() {
       if (isDemoMode) {
         setDemoState((prev) => ({
           ...prev,
-          adaptations: { ...prev.adaptations, [todayKey]: clean },
+          adaptations: { ...prev.adaptations, [safeTodayKey]: clean },
         }));
         return;
       }
 
       if (!firebaseUser) return;
-      const docRef = doc(db, 'users', firebaseUser.uid, 'workoutAdaptations', todayKey);
-      const path = `users/${firebaseUser.uid}/workoutAdaptations/${todayKey}`;
+      const docRef = doc(db, 'users', firebaseUser.uid, 'workoutAdaptations', safeTodayKey);
+      const path = `users/${firebaseUser.uid}/workoutAdaptations/${safeTodayKey}`;
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(docRef);
         if (existing.exists()) {
           if (existing.data().status === 'completed') {
             throw new Error('Dzisiejszy trening został już oznaczony jako ukończony.');
           }
-          await updateDoc(
+          await setDoc(
             docRef,
             stripUndefinedDeep({
               baseDayName: clean.baseDayName,
@@ -2378,14 +2781,15 @@ export function useAppData() {
               adaptedExercises: clean.adaptedExercises,
               status: 'proposed',
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           await setDoc(
             docRef,
             stripUndefinedDeep({
               userId: firebaseUser.uid,
-              dateKey: clean.dateKey,
+              dateKey: safeTodayKey,
               baseDayName: clean.baseDayName,
               intensityLevel: clean.intensityLevel,
               rationale: clean.rationale,
@@ -2395,27 +2799,29 @@ export function useAppData() {
               status: 'proposed',
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode, todayKey]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
   );
 
   const updateAdaptationStatus = useCallback(
     async (status: 'accepted' | 'completed') => {
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
       if (isDemoMode) {
         setDemoState((prev) => {
-          const current = prev.adaptations[todayKey];
+          const current = prev.adaptations[safeTodayKey];
           if (!current || current.status === 'completed') return prev;
           return {
             ...prev,
             adaptations: {
               ...prev.adaptations,
-              [todayKey]: { ...current, status },
+              [safeTodayKey]: { ...current, status },
             },
           };
         });
@@ -2423,14 +2829,23 @@ export function useAppData() {
       }
 
       if (!firebaseUser) return;
-      const path = `users/${firebaseUser.uid}/workoutAdaptations/${todayKey}`;
+      const docRef = doc(db, 'users', firebaseUser.uid, 'workoutAdaptations', safeTodayKey);
+      const path = `users/${firebaseUser.uid}/workoutAdaptations/${safeTodayKey}`;
       try {
-        await updateDoc(doc(db, 'users', firebaseUser.uid, 'workoutAdaptations', todayKey), {
-          status,
-          updatedAt: serverTimestamp(),
-        });
+        const existing = await getDoc(docRef);
+        if (!existing.exists() || existing.data().status === 'completed') {
+          return;
+        }
+        await setDoc(
+          docRef,
+          stripUndefinedDeep({
+            status,
+            updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
     [firebaseUser, isDemoMode, todayKey]
@@ -2475,6 +2890,7 @@ export function useAppData() {
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}/sleepLogs/${sleepId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'sleepLogs', sleepId),
           stripUndefinedDeep({
@@ -2490,13 +2906,14 @@ export function useAppData() {
             trainingRecommendation: clean.trainingRecommendation,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode, todayKey]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
   );
 
   const deleteSleepLog = useCallback(
@@ -2528,15 +2945,21 @@ export function useAppData() {
       const safeGroup: MuscleGroup = VALID_MUSCLE_GROUPS.has(input.muscleGroup)
         ? input.muscleGroup
         : 'klatka';
+      const cleanName = String(input.name || '').trim().slice(0, 100) || 'Własne ćwiczenie';
+      const rawCue = String(input.cue || '').trim().slice(0, 260);
+      const safeEquipment = inferExerciseEquipment(cleanName, rawCue, input.equipment);
+      const { cleanCue } = extractEquipmentFromCue(rawCue);
+      const persistedCue = encodeEquipmentInCue(cleanCue, safeEquipment);
       const cleanItem: ExerciseLibraryItem = {
         id: exerciseId,
         userId: uid,
-        name: input.name.trim().slice(0, 100) || 'Własne ćwiczenie',
+        name: cleanName,
         muscleGroup: safeGroup,
-        cue: input.cue.trim().slice(0, 300),
-        defaultReps: input.defaultReps.trim().slice(0, 30) || '8-12',
-        defaultSets: Math.max(1, Math.min(20, Math.round(Number(input.defaultSets) || 3))),
-        defaultRestSec: Math.max(15, Math.min(600, Math.round(Number(input.defaultRestSec) || 90))),
+        equipment: safeEquipment,
+        cue: cleanCue || 'Kontroluj fazę opuszczania i utrzymuj pełny zakres ruchu.',
+        defaultReps: String(input.defaultReps || '').trim().slice(0, 30) || '8-12',
+        defaultSets: safeFiniteNumber(input.defaultSets, 3, 1, 20, 0),
+        defaultRestSec: safeFiniteNumber(input.defaultRestSec, 90, 15, 600, 0),
         isCustom: true,
       };
 
@@ -2551,26 +2974,28 @@ export function useAppData() {
       if (!firebaseUser) return cleanItem;
       const path = `users/${firebaseUser.uid}/customExercises/${exerciseId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'customExercises', exerciseId),
           stripUndefinedDeep({
             userId: firebaseUser.uid,
             name: cleanItem.name,
             muscleGroup: cleanItem.muscleGroup,
-            cue: cleanItem.cue,
+            cue: persistedCue,
             defaultReps: cleanItem.defaultReps,
             defaultSets: cleanItem.defaultSets,
             defaultRestSec: cleanItem.defaultRestSec,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
       return cleanItem;
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode]
   );
 
   const deleteCustomExercise = useCallback(
@@ -2602,7 +3027,7 @@ export function useAppData() {
       const safeCategory: QuickMacroCategory = VALID_QUICK_MACRO_CATEGORIES.has(input.category)
         ? input.category
         : 'protein';
-      const cleanGrams = Math.max(1, Math.min(2000, Math.round(Number(input.baseGrams) || 100)));
+      const cleanGrams = safeFiniteNumber(input.baseGrams, 100, 1, 2000, 0);
       const cleanProduct: QuickMacroProduct = {
         id: productId,
         userId: uid,
@@ -2610,10 +3035,10 @@ export function useAppData() {
         category: safeCategory,
         portionLabel: String(input.portionLabel || '').trim().slice(0, 40) || `${cleanGrams}g`,
         baseGrams: cleanGrams,
-        calories: Math.max(0, Math.min(5000, Math.round(Number(input.calories) || 0))),
-        protein: Math.max(0, Math.min(300, Math.round((Number(input.protein) || 0) * 10) / 10)),
-        carbs: Math.max(0, Math.min(600, Math.round((Number(input.carbs) || 0) * 10) / 10)),
-        fat: Math.max(0, Math.min(300, Math.round((Number(input.fat) || 0) * 10) / 10)),
+        calories: safeFiniteNumber(input.calories, 0, 0, 5000, 0),
+        protein: safeFiniteNumber(input.protein, 0, 0, 300, 1),
+        carbs: safeFiniteNumber(input.carbs, 0, 0, 600, 1),
+        fat: safeFiniteNumber(input.fat, 0, 0, 300, 1),
         isCustom: true,
       };
 
@@ -2628,6 +3053,7 @@ export function useAppData() {
       if (!firebaseUser) return cleanProduct;
       const path = `users/${firebaseUser.uid}/customQuickProducts/${productId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'customQuickProducts', productId),
           stripUndefinedDeep({
@@ -2642,14 +3068,15 @@ export function useAppData() {
             fat: cleanProduct.fat,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
       return cleanProduct;
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode]
   );
 
   const deleteCustomQuickProduct = useCallback(
@@ -2699,6 +3126,7 @@ export function useAppData() {
       if (!firebaseUser) return cleanMsg;
       const path = `users/${firebaseUser.uid}/chatMessages/${messageId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'chatMessages', messageId),
           stripUndefinedDeep({
@@ -2708,14 +3136,15 @@ export function useAppData() {
             createdAtMs,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
       return cleanMsg;
     },
-    [demoState.profile.userId, firebaseUser, isDemoMode]
+    [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode]
   );
 
   const clearChatHistory = useCallback(async () => {
@@ -2753,10 +3182,16 @@ export function useAppData() {
       exerciseName: string;
       weightKg: number;
       reps: number;
-    }): Promise<{ stat: ExerciseStat; isNewPr: boolean }> => {
+    }): Promise<{ stat: ExerciseStat; previousStat: ExerciseStat | null; isNewPr: boolean }> => {
       const uid = isDemoMode ? demoState.profile.userId : firebaseUser?.uid || '';
       const key = normalizeExerciseKey(input.exerciseName);
       const currentStat = (isDemoMode ? demoState.exerciseStats : exerciseStats)[key] || null;
+      const previousStatSnapshot: ExerciseStat | null = currentStat
+        ? {
+            ...currentStat,
+            recentSets: currentStat.recentSets.map((s) => ({ ...s })),
+          }
+        : null;
       const { nextStat, isNewPr } = applyLoggedSetToStat(currentStat, {
         userId: uid,
         exerciseName: input.exerciseName,
@@ -2773,31 +3208,40 @@ export function useAppData() {
             [key]: nextStat,
           },
         }));
-        return { stat: nextStat, isNewPr };
+        return { stat: nextStat, previousStat: previousStatSnapshot, isNewPr };
       }
 
       if (!firebaseUser) {
-        return { stat: nextStat, isNewPr };
+        return { stat: nextStat, previousStat: previousStatSnapshot, isNewPr };
       }
 
       const docRef = doc(db, 'users', firebaseUser.uid, 'exerciseStats', key);
       const path = `users/${firebaseUser.uid}/exerciseStats/${key}`;
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const cleanRecentSets = nextStat.recentSets.slice(0, 30).map((s) => ({
+        dateKey: normalizeDateKey(s.dateKey, safeTodayKey),
+        weightKg: safeFiniteNumber(s.weightKg, 0, 0, 600, 2),
+        reps: safeFiniteNumber(s.reps, 1, 1, 500, 0),
+        loggedAtMs: safeFiniteNumber(s.loggedAtMs, Date.now(), 0, 9_999_999_999_999, 0),
+      }));
       try {
+        await ensureUserProfileDoc();
         const existingSnap = await getDoc(docRef);
         if (existingSnap.exists()) {
-          await updateDoc(
+          await setDoc(
             docRef,
             stripUndefinedDeep({
               exerciseName: nextStat.exerciseName,
-              lastWeightKg: nextStat.lastWeightKg,
-              lastReps: nextStat.lastReps,
-              lastDateKey: normalizeDateKey(nextStat.lastDateKey, todayKey),
-              prWeightKg: nextStat.prWeightKg,
-              prReps: nextStat.prReps,
-              prDateKey: normalizeDateKey(nextStat.prDateKey, todayKey),
-              recentSets: nextStat.recentSets,
+              lastWeightKg: safeFiniteNumber(nextStat.lastWeightKg, 0, 0, 600, 2),
+              lastReps: safeFiniteNumber(nextStat.lastReps, 1, 1, 500, 0),
+              lastDateKey: normalizeDateKey(nextStat.lastDateKey, safeTodayKey),
+              prWeightKg: safeFiniteNumber(nextStat.prWeightKg, 0, 0, 600, 2),
+              prReps: safeFiniteNumber(nextStat.prReps, 1, 1, 500, 0),
+              prDateKey: normalizeDateKey(nextStat.prDateKey, safeTodayKey),
+              recentSets: cleanRecentSets,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           await setDoc(
@@ -2806,25 +3250,94 @@ export function useAppData() {
               userId: firebaseUser.uid,
               exerciseKey: nextStat.exerciseKey,
               exerciseName: nextStat.exerciseName,
-              lastWeightKg: nextStat.lastWeightKg,
-              lastReps: nextStat.lastReps,
-              lastDateKey: normalizeDateKey(nextStat.lastDateKey, todayKey),
-              prWeightKg: nextStat.prWeightKg,
-              prReps: nextStat.prReps,
-              prDateKey: normalizeDateKey(nextStat.prDateKey, todayKey),
-              recentSets: nextStat.recentSets,
+              lastWeightKg: safeFiniteNumber(nextStat.lastWeightKg, 0, 0, 600, 2),
+              lastReps: safeFiniteNumber(nextStat.lastReps, 1, 1, 500, 0),
+              lastDateKey: normalizeDateKey(nextStat.lastDateKey, safeTodayKey),
+              prWeightKg: safeFiniteNumber(nextStat.prWeightKg, 0, 0, 600, 2),
+              prReps: safeFiniteNumber(nextStat.prReps, 1, 1, 500, 0),
+              prDateKey: normalizeDateKey(nextStat.prDateKey, safeTodayKey),
+              recentSets: cleanRecentSets,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
 
-      return { stat: nextStat, isNewPr };
+      return { stat: nextStat, previousStat: previousStatSnapshot, isNewPr };
     },
-    [demoState.exerciseStats, demoState.profile.userId, exerciseStats, firebaseUser, isDemoMode, todayKey]
+    [
+      demoState.exerciseStats,
+      demoState.profile.userId,
+      ensureUserProfileDoc,
+      exerciseStats,
+      firebaseUser,
+      isDemoMode,
+      todayKey,
+    ]
+  );
+
+  const restoreExerciseStat = useCallback(
+    async (exerciseKey: string, previousStat: ExerciseStat | null) => {
+      const cleanKey = String(exerciseKey || '').trim();
+      if (!cleanKey) return;
+
+      if (isDemoMode) {
+        setDemoState((prev) => {
+          const nextStats = { ...prev.exerciseStats };
+          if (previousStat) {
+            nextStats[cleanKey] = previousStat;
+          } else {
+            delete nextStats[cleanKey];
+          }
+          return {
+            ...prev,
+            exerciseStats: nextStats,
+          };
+        });
+        return;
+      }
+
+      if (!firebaseUser) return;
+      const docRef = doc(db, 'users', firebaseUser.uid, 'exerciseStats', cleanKey);
+      const path = `users/${firebaseUser.uid}/exerciseStats/${cleanKey}`;
+      try {
+        if (!previousStat) {
+          await deleteDoc(docRef);
+        } else {
+          const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+          const cleanRecentSets = previousStat.recentSets.slice(0, 30).map((s) => ({
+            dateKey: normalizeDateKey(s.dateKey, safeTodayKey),
+            weightKg: safeFiniteNumber(s.weightKg, 0, 0, 600, 2),
+            reps: safeFiniteNumber(s.reps, 1, 1, 500, 0),
+            loggedAtMs: safeFiniteNumber(s.loggedAtMs, Date.now(), 0, 9_999_999_999_999, 0),
+          }));
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              userId: firebaseUser.uid,
+              exerciseKey: previousStat.exerciseKey || cleanKey,
+              exerciseName: previousStat.exerciseName,
+              lastWeightKg: safeFiniteNumber(previousStat.lastWeightKg, 0, 0, 600, 2),
+              lastReps: safeFiniteNumber(previousStat.lastReps, 1, 1, 500, 0),
+              lastDateKey: normalizeDateKey(previousStat.lastDateKey, safeTodayKey),
+              prWeightKg: safeFiniteNumber(previousStat.prWeightKg, 0, 0, 600, 2),
+              prReps: safeFiniteNumber(previousStat.prReps, 1, 1, 500, 0),
+              prDateKey: normalizeDateKey(previousStat.prDateKey, safeTodayKey),
+              recentSets: cleanRecentSets,
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [firebaseUser, isDemoMode, todayKey]
   );
 
   const toggleFavoriteMeal = useCallback(
@@ -2869,6 +3382,7 @@ export function useAppData() {
       if (!firebaseUser) return { added: true };
       const path = `users/${firebaseUser.uid}/favorite_meals/${favoriteId}`;
       try {
+        await ensureUserProfileDoc();
         await setDoc(
           doc(db, 'users', firebaseUser.uid, 'favorite_meals', favoriteId),
           stripUndefinedDeep({
@@ -2886,14 +3400,15 @@ export function useAppData() {
             aiNotes: String(cleanFav.aiNotes ?? '').trim().slice(0, 600),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
       return { added: true };
     },
-    [activeFavoriteMeals, demoState.profile.userId, firebaseUser, isDemoMode]
+    [activeFavoriteMeals, demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode]
   );
 
   const deleteFavoriteMeal = useCallback(
@@ -2944,17 +3459,19 @@ export function useAppData() {
 
     if (!firebaseUser) return 0;
     const uid = firebaseUser.uid;
+    const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
     const path = `users/${uid}/meals`;
     try {
+      await ensureUserProfileDoc();
       const batch = writeBatch(db);
       for (const m of yesterdayMeals) {
         const mealId = makeSafeId('meal');
-        const payload = buildCopiedMealForToday(m, todayKey);
+        const payload = buildCopiedMealForToday(m, safeTodayKey);
         batch.set(
           doc(db, 'users', uid, 'meals', mealId),
           stripUndefinedDeep({
             userId: uid,
-            dateKey: payload.dateKey,
+            dateKey: normalizeDateKey(payload.dateKey, safeTodayKey),
             mealType: normalizeMealType(payload.mealType),
             title: String(payload.title ?? '').trim().slice(0, 120) || 'Posiłek',
             rawInput: String(payload.rawInput ?? '').trim().slice(0, 1000),
@@ -2967,7 +3484,8 @@ export function useAppData() {
             aiNotes: String(payload.aiNotes ?? '').trim().slice(0, 600),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
       }
       await batch.commit();
@@ -2976,7 +3494,7 @@ export function useAppData() {
       handleFirestoreError(error, OperationType.CREATE, path);
       return 0;
     }
-  }, [demoState.profile.userId, firebaseUser, isDemoMode, todayKey, yesterdayMeals]);
+  }, [demoState.profile.userId, ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey, yesterdayMeals]);
 
   const logTodayWeight = useCallback(
     async (weightKg: number) => {
@@ -3055,48 +3573,61 @@ export function useAppData() {
 
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
-      const weightDocRef = doc(db, 'users', uid, 'weightLogs', todayKey);
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const weightDocRef = doc(db, 'users', uid, 'weightLogs', safeTodayKey);
       const userDocRef = doc(db, 'users', uid);
-      const path = `users/${uid}/weightLogs/${todayKey}`;
+      const path = `users/${uid}/weightLogs/${safeTodayKey}`;
 
       const { profilePatch } = computeWeightAutopilotPatch(activeProfile, activeWeightLogs, uid);
 
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(weightDocRef);
         const batch = writeBatch(db);
         if (existing.exists()) {
-          batch.update(
+          batch.set(
             weightDocRef,
             stripUndefinedDeep({
               weightKg: safeWeight,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           batch.set(
             weightDocRef,
             stripUndefinedDeep({
               userId: uid,
-              dateKey: normalizeDateKey(todayKey, todayKey),
+              dateKey: safeTodayKey,
               weightKg: safeWeight,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
-        batch.update(
+        batch.set(
           userDocRef,
           stripUndefinedDeep({
             ...profilePatch,
             updatedAt: serverTimestamp(),
-          })
+          }),
+          { merge: true }
         );
         await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [activeDailyStepsByDate, activeProfile, activeWeightLogs, firebaseUser, isDemoMode, todayKey]
+    [
+      activeDailyStepsByDate,
+      activeProfile,
+      activeWeightLogs,
+      ensureUserProfileDoc,
+      firebaseUser,
+      isDemoMode,
+      todayKey,
+    ]
   );
 
   const saveExerciseNote = useCallback(
@@ -3127,6 +3658,7 @@ export function useAppData() {
       const noteDocRef = doc(db, 'users', uid, 'exerciseNotes', exerciseKey);
       const path = `users/${uid}/exerciseNotes/${exerciseKey}`;
       try {
+        await ensureUserProfileDoc();
         const existing = await getDoc(noteDocRef);
         if (!cleanNote) {
           if (existing.exists()) {
@@ -3135,13 +3667,14 @@ export function useAppData() {
           return;
         }
         if (existing.exists()) {
-          await updateDoc(
+          await setDoc(
             noteDocRef,
             stripUndefinedDeep({
               exerciseName: cleanName,
               note: cleanNote,
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         } else {
           await setDoc(
@@ -3153,14 +3686,15 @@ export function useAppData() {
               note: cleanNote,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            })
+            }),
+            { merge: true }
           );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [firebaseUser, isDemoMode]
+    [ensureUserProfileDoc, firebaseUser, isDemoMode]
   );
 
   const applySurplusSpread = useCallback(
@@ -3200,38 +3734,53 @@ export function useAppData() {
 
       if (!firebaseUser) return;
       const uid = firebaseUser.uid;
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
       const colPath = `users/${uid}/daily_calorie_adjustments`;
       try {
+        await ensureUserProfileDoc();
         const existingSnaps = await Promise.all(
-          plan.map((item) => getDoc(doc(db, 'users', uid, 'daily_calorie_adjustments', item.dateKey)))
+          plan.map((item) =>
+            getDoc(
+              doc(
+                db,
+                'users',
+                uid,
+                'daily_calorie_adjustments',
+                normalizeDateKey(item.dateKey, safeTodayKey)
+              )
+            )
+          )
         );
         const batch = writeBatch(db);
         plan.forEach((item, idx) => {
-          const docRef = doc(db, 'users', uid, 'daily_calorie_adjustments', item.dateKey);
+          const itemDateKey = normalizeDateKey(item.dateKey, safeTodayKey);
+          const docRef = doc(db, 'users', uid, 'daily_calorie_adjustments', itemDateKey);
           if (existingSnaps[idx].exists()) {
-            batch.update(
+            batch.set(
               docRef,
               stripUndefinedDeep({
                 deltaKcal: item.deltaKcal,
-                sourceDateKey: normalizeDateKey(item.sourceDateKey, todayKey),
+                sourceDateKey: normalizeDateKey(item.sourceDateKey, safeTodayKey),
                 sourceSurplusKcal: item.sourceSurplusKcal,
                 spreadDays: item.spreadDays,
                 updatedAt: serverTimestamp(),
-              })
+              }),
+              { merge: true }
             );
           } else {
             batch.set(
               docRef,
               stripUndefinedDeep({
                 userId: uid,
-                dateKey: normalizeDateKey(item.dateKey, todayKey),
+                dateKey: itemDateKey,
                 deltaKcal: item.deltaKcal,
-                sourceDateKey: normalizeDateKey(item.sourceDateKey, todayKey),
+                sourceDateKey: normalizeDateKey(item.sourceDateKey, safeTodayKey),
                 sourceSurplusKcal: item.sourceSurplusKcal,
                 spreadDays: item.spreadDays,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
-              })
+              }),
+              { merge: true }
             );
           }
         });
@@ -3243,7 +3792,14 @@ export function useAppData() {
         handleFirestoreError(error, OperationType.WRITE, colPath);
       }
     },
-    [activeCalorieAdjustmentsByDate, demoState.profile.userId, firebaseUser, isDemoMode, todayKey]
+    [
+      activeCalorieAdjustmentsByDate,
+      demoState.profile.userId,
+      ensureUserProfileDoc,
+      firebaseUser,
+      isDemoMode,
+      todayKey,
+    ]
   );
 
   const resetCalorieAdjustments = useCallback(
@@ -3283,6 +3839,168 @@ export function useAppData() {
       }
     },
     [activeCalorieAdjustmentsByDate, firebaseUser, isDemoMode, todayKey]
+  );
+
+  const persistTrainingCalendarState = useCallback(
+    async (nextState: TrainingCalendarState) => {
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+      const sanitized = sanitizeTrainingCalendarState(nextState, safeTodayKey);
+
+      if (isDemoMode) {
+        setDemoState((prev) => ({
+          ...prev,
+          trainingCalendar: sanitized,
+        }));
+        return;
+      }
+
+      const previous = firestoreTrainingCalendar;
+      setFirestoreTrainingCalendar(sanitized);
+
+      if (!firebaseUser) return;
+      const uid = firebaseUser.uid;
+      const docRef = doc(db, 'users', uid, 'workoutPlans', CALENDAR_STORE_DOC_ID);
+      const path = `users/${uid}/workoutPlans/${CALENDAR_STORE_DOC_ID}`;
+      const packedDays = [
+        stripUndefinedDeep({
+          kind: 'calendar_state',
+          autoSchedule: sanitized.autoSchedule,
+          overrides: sanitized.overrides,
+        }),
+      ];
+
+      try {
+        await ensureUserProfileDoc();
+        const existing = await getDoc(docRef);
+        if (existing.exists()) {
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              name: 'Kalendarz PULSEFORGE',
+              notes: 'Automatyczny grafik i ręczne wpisy kalendarza treningowego.',
+              days: packedDays,
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        } else {
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              userId: uid,
+              name: 'Kalendarz PULSEFORGE',
+              notes: 'Automatyczny grafik i ręczne wpisy kalendarza treningowego.',
+              days: packedDays,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        }
+      } catch (error) {
+        setFirestoreTrainingCalendar(previous);
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [ensureUserProfileDoc, firebaseUser, firestoreTrainingCalendar, isDemoMode, todayKey]
+  );
+
+  const saveAutoScheduleConfig = useCallback(
+    async (config: AutoScheduleConfig) => {
+      await persistTrainingCalendarState({
+        ...activeTrainingCalendar,
+        autoSchedule: config,
+      });
+    },
+    [activeTrainingCalendar, persistTrainingCalendarState]
+  );
+
+  const setCalendarDayOverride = useCallback(
+    async (dateKey: string, override: CalendarDayOverride | null) => {
+      const safeKey = normalizeDateKey(dateKey, getTodayDateKey());
+      const nextOverrides = { ...activeTrainingCalendar.overrides };
+      if (!override) {
+        delete nextOverrides[safeKey];
+      } else {
+        nextOverrides[safeKey] = {
+          ...override,
+          dateKey: safeKey,
+        };
+      }
+      await persistTrainingCalendarState({
+        ...activeTrainingCalendar,
+        overrides: nextOverrides,
+      });
+    },
+    [activeTrainingCalendar, persistTrainingCalendarState]
+  );
+
+  const markFreestyleWorkoutCompleted = useCallback(
+    async (sessionName: string) => {
+      const cleanName = String(sessionName || '').trim().slice(0, 100) || 'Trening Freestyle';
+      const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+
+      if (isDemoMode) {
+        setDemoState((prev) => {
+          const currentDayState = normalizeDailyDayType(
+            prev.dailyDayTypes[safeTodayKey],
+            prev.profile.userId,
+            safeTodayKey
+          );
+          return {
+            ...prev,
+            dailyDayTypes: {
+              ...prev.dailyDayTypes,
+              [safeTodayKey]: {
+                ...currentDayState,
+                dayType: 'training',
+                workoutCompleted: true,
+                completedVariantName: cleanName,
+              },
+            },
+          };
+        });
+        return;
+      }
+
+      if (!firebaseUser) return;
+      const uid = firebaseUser.uid;
+      const docRef = doc(db, 'users', uid, 'dailyDayTypes', safeTodayKey);
+      const path = `users/${uid}/dailyDayTypes/${safeTodayKey}`;
+      try {
+        await ensureUserProfileDoc();
+        const existing = await getDoc(docRef);
+        if (existing.exists()) {
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              dayType: 'training',
+              workoutCompleted: true,
+              completedVariantName: cleanName,
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        } else {
+          await setDoc(
+            docRef,
+            stripUndefinedDeep({
+              userId: uid,
+              dateKey: safeTodayKey,
+              dayType: 'training',
+              workoutCompleted: true,
+              completedVariantName: cleanName,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [ensureUserProfileDoc, firebaseUser, isDemoMode, todayKey]
   );
 
   // Automatic weekly Autopilot recalculation when 7+ days of data elapsed
@@ -3361,6 +4079,11 @@ export function useAppData() {
     exerciseStats: activeExerciseStats,
     weightLogs: activeWeightLogs,
     exerciseNotes: activeExerciseNotes,
+    trainingCalendar: activeTrainingCalendar,
+    hasExplicitTodayDayType: isDemoMode ? false : hasExplicitTodayDayType,
+    saveAutoScheduleConfig,
+    setCalendarDayOverride,
+    markFreestyleWorkoutCompleted,
     loginWithEmail,
     registerWithEmail,
     loginWithGoogle,
@@ -3386,6 +4109,7 @@ export function useAppData() {
     completeWorkoutAndAdvanceQueue,
     addMeal,
     deleteMeal,
+    restoreMeal,
     toggleFavoriteMeal,
     deleteFavoriteMeal,
     relogFavoriteMeal,
@@ -3400,6 +4124,7 @@ export function useAppData() {
     updateWorkoutPlan,
     duplicateWorkoutPlan,
     deleteWorkoutPlan,
+    restoreWorkoutPlan,
     saveTodayAdaptation,
     updateAdaptationStatus,
     addSleepLog,
@@ -3411,5 +4136,6 @@ export function useAppData() {
     addChatMessage,
     clearChatHistory,
     logExerciseSet,
+    restoreExerciseStat,
   };
 }

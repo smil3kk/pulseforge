@@ -56,25 +56,25 @@ export const MacroSummaryBar: React.FC<MacroSummaryBarProps> = ({
   return (
     <section
       aria-label="Podsumowanie dzienne kalorii i makroskładników"
-      className="glass-card rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden"
+      className="glass-card rounded-3xl p-5 sm:p-6 space-y-4 overflow-hidden"
     >
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="space-y-1">
+      <div className="flex flex-wrap items-end justify-between gap-2.5 min-w-0">
+        <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-xs text-zinc-400">Bilans dnia · Zjedzone / Cel</p>
             <ActiveMacroTargetPill dayType={dayType} calories={summary.goalKcal} />
           </div>
-          <div className="flex items-baseline gap-2">
-            <span className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-white">
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-white whitespace-nowrap">
               {summary.eatenKcal}
             </span>
-            <span className="font-mono tabular-nums text-sm text-zinc-400">
+            <span className="font-mono tabular-nums text-sm text-zinc-400 whitespace-nowrap">
               / {summary.goalKcal} kcal
             </span>
           </div>
         </div>
-        <div className="text-right">
-          <p className={`font-mono tabular-nums text-sm font-semibold ${overCalories ? 'text-[#FF5E3A]' : 'text-[#10B981]'}`}>
+        <div className="text-left sm:text-right min-w-0">
+          <p className={`font-mono tabular-nums text-sm font-semibold whitespace-nowrap ${overCalories ? 'text-[#FF5E3A]' : 'text-[#10B981]'}`}>
             {overCalories
               ? `+${Math.abs(summary.remainingKcal)} kcal ponad cel`
               : `${summary.remainingKcal} kcal pozostało`}
@@ -86,12 +86,11 @@ export const MacroSummaryBar: React.FC<MacroSummaryBarProps> = ({
       </div>
 
       {/* Main Calories Bar (#FF5E3A) */}
-      <div className="h-2.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
+      <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden">
         <div
           className="h-full rounded-full bg-[#FF5E3A] transition-all duration-500"
           style={{
             width: `${Math.min(100, summary.kcalPct)}%`,
-            boxShadow: '0 0 12px rgba(255, 94, 58, 0.5)',
           }}
         />
       </div>
@@ -155,11 +154,11 @@ export const MacroSummaryBar: React.FC<MacroSummaryBarProps> = ({
       )}
 
       {/* B (#A855F7) / W (#06B6D4) / T (#F59E0B) Breakdown */}
-      <div className={`grid grid-cols-3 gap-3 sm:gap-4 ${compact ? 'pt-0.5' : 'pt-1'}`}>
+      <div className={`grid grid-cols-3 gap-2.5 sm:gap-4 ${compact ? 'pt-0.5' : 'pt-1'}`}>
         <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 text-[11px] sm:text-xs">
             <span className="text-[#A855F7] font-medium">Białko</span>
-            <span className="font-mono tabular-nums text-white font-medium truncate">
+            <span className="font-mono tabular-nums text-white font-medium whitespace-nowrap">
               {summary.eatenProtein}
               <span className="text-zinc-500">/{summary.goalProtein}g</span>
             </span>
@@ -173,9 +172,9 @@ export const MacroSummaryBar: React.FC<MacroSummaryBarProps> = ({
         </div>
 
         <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 text-[11px] sm:text-xs">
             <span className="text-[#06B6D4] font-medium">Węgle</span>
-            <span className="font-mono tabular-nums text-white font-medium truncate">
+            <span className="font-mono tabular-nums text-white font-medium whitespace-nowrap">
               {summary.eatenCarbs}
               <span className="text-zinc-500">/{summary.goalCarbs}g</span>
             </span>
@@ -189,9 +188,9 @@ export const MacroSummaryBar: React.FC<MacroSummaryBarProps> = ({
         </div>
 
         <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 text-[11px] sm:text-xs">
             <span className="text-[#F59E0B] font-medium">Tłuszcze</span>
-            <span className="font-mono tabular-nums text-white font-medium truncate">
+            <span className="font-mono tabular-nums text-white font-medium whitespace-nowrap">
               {summary.eatenFat}
               <span className="text-zinc-500">/{summary.goalFat}g</span>
             </span>

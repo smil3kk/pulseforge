@@ -54,7 +54,7 @@ const HEATMAP_TILE_STYLES: Record<HeatmapIntensityLevel, string> = {
   1: 'bg-[#10B981]/20 border-[#10B981]/30 hover:border-[#34D399]/60',
   2: 'bg-[#10B981]/42 border-[#10B981]/55 hover:border-[#6EE7B7]/80',
   3: 'bg-[#10B981]/70 border-[#34D399]/80 hover:border-[#A7F3D0]',
-  4: 'bg-[#10B981] border-[#6EE7B7] shadow-[0_0_12px_rgba(16,185,129,0.5)] hover:border-white',
+  4: 'bg-[#10B981] border-[#6EE7B7] hover:border-white',
 };
 
 const LEVEL_DESCRIPTIONS: Record<HeatmapIntensityLevel, string> = {

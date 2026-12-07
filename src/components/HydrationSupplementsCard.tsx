@@ -146,8 +146,7 @@ export const HydrationSupplementsCard: React.FC<HydrationSupplementsCardProps> =
               className="h-full rounded-full"
               style={{
                 width: `${mounted ? water.pct : 0}%`,
-                background: 'linear-gradient(90deg, #06B6D4 0%, #38BDF8 100%)',
-                boxShadow: '0 0 12px rgba(34, 211, 238, 0.45)',
+                backgroundColor: '#06B6D4',
                 transition: 'width 550ms cubic-bezier(0.16, 1, 0.3, 1)',
               }}
             />

@@ -1,6 +1,37 @@
 export type AppTab = 'dashboard' | 'food' | 'workout' | 'sleep' | 'profile';
 
 export type FoodSubTab = 'journal' | 'quick';
+export type WorkoutSubTab = 'plans' | 'calendar';
+
+export type AutoScheduleMode = 'off' | 'fixed_weekdays' | 'smart_rotation';
+export type RotationFrequency = 'every_2_days' | '3x_week' | '4x_week' | '5x_week';
+
+export interface CalendarPlanTarget {
+  planId: string;
+  dayIndex: number;
+  label?: string;
+}
+
+export interface AutoScheduleConfig {
+  mode: AutoScheduleMode;
+  fixedWeekdays: Record<string, CalendarPlanTarget>;
+  rotationSequence: CalendarPlanTarget[];
+  rotationFrequency: RotationFrequency;
+  startDateKey: string;
+}
+
+export interface CalendarDayOverride {
+  dateKey: string;
+  kind: 'plan' | 'rest';
+  planId?: string;
+  dayIndex?: number;
+  note?: string;
+}
+
+export interface TrainingCalendarState {
+  autoSchedule: AutoScheduleConfig;
+  overrides: Record<string, CalendarDayOverride>;
+}
 
 export type QuickMacroCategory = 'protein' | 'carbs' | 'fat';
 export type QuickMacroFilter = 'all' | QuickMacroCategory;
@@ -205,10 +236,21 @@ export type MuscleGroup =
   | 'nogi'
   | 'kardio';
 
+export type ExerciseEquipment = 'Sztanga' | 'Hantle' | 'Maszyna' | 'Wyciąg' | 'Masa ciała';
+
+export const EXERCISE_EQUIPMENT_OPTIONS: ExerciseEquipment[] = [
+  'Sztanga',
+  'Hantle',
+  'Maszyna',
+  'Wyciąg',
+  'Masa ciała',
+];
+
 export interface ExerciseLibraryItem {
   id: string;
   name: string;
   muscleGroup: MuscleGroup;
+  equipment?: ExerciseEquipment;
   cue: string;
   defaultReps: string;
   defaultSets: number;

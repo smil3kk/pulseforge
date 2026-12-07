@@ -72,6 +72,18 @@ export const StepsActivityCard: React.FC<StepsActivityCardProps> = ({
     }
   };
 
+  const handleToggleIncludeSteps = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onToggleIncludeSteps(!includeStepsInBudget);
+    } catch {
+      // Błąd zapisu jest logowany przez warstwę Firestore
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const overBudget = balance.remainingKcal < 0;
 
   return (
@@ -134,8 +146,7 @@ export const StepsActivityCard: React.FC<StepsActivityCardProps> = ({
             className="h-full rounded-full"
             style={{
               width: `${mounted ? stepStats.pct : 0}%`,
-              background: 'linear-gradient(90deg, #22D3EE 0%, #84CC16 100%)',
-              boxShadow: '0 0 14px rgba(34, 211, 238, 0.45)',
+              backgroundColor: '#84CC16',
               transition: 'width 700ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
           />
@@ -234,8 +245,9 @@ export const StepsActivityCard: React.FC<StepsActivityCardProps> = ({
           role="switch"
           aria-checked={includeStepsInBudget}
           aria-label="Wliczaj spalone kalorie z kroków do dziennego limitu"
-          onClick={() => void onToggleIncludeSteps(!includeStepsInBudget)}
-          className={`min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between sm:justify-start gap-3 transition-all shrink-0 ${
+          disabled={busy}
+          onClick={() => void handleToggleIncludeSteps()}
+          className={`min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between sm:justify-start gap-3 transition-all shrink-0 disabled:opacity-60 ${
             includeStepsInBudget
               ? 'bg-[#84CC16]/12 border-[#84CC16]/40 text-white'
               : 'bg-white/[0.04] border-white/[0.10] text-zinc-300 hover:bg-white/[0.08]'

@@ -61,7 +61,14 @@ const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  * falling back cleanly when missing or malformed.
  */
 export function normalizeDateKey(value: unknown, fallbackDateKey: string): string {
-  const safeFallback = DATE_KEY_PATTERN.test(fallbackDateKey) ? fallbackDateKey : '2026-01-01';
+  const nowFallback = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const safeFallback = DATE_KEY_PATTERN.test(fallbackDateKey) ? fallbackDateKey : nowFallback();
   if (typeof value !== 'string') return safeFallback;
   const trimmed = value.trim().slice(0, 10);
   return DATE_KEY_PATTERN.test(trimmed) ? trimmed : safeFallback;
@@ -83,7 +90,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value
-      .filter((item) => item !== undefined)
+      .filter((item) => item !== undefined && !(typeof item === 'number' && !Number.isFinite(item)))
       .map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
   if (isPlainObject(value)) {
@@ -146,7 +153,7 @@ export function sanitizeBackupExercises(
   const result: import('../types/app').BackupExercise[] = [];
 
   for (let idx = 0; idx < backups.length; idx++) {
-    if (result.length >= 2) break;
+    if (result.length >= 3) break;
     const raw = backups[idx];
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as Partial<import('../types/app').BackupExercise>;

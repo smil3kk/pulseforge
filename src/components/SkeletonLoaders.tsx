@@ -150,3 +150,53 @@ export const AppShellSkeleton: React.FC<AppSkeletonProps> = ({ mode }) => {
     </div>
   );
 };
+
+export const TabViewSkeleton: React.FC = () => (
+  <div
+    role="status"
+    aria-busy="true"
+    aria-label="Wczytywanie widoku PULSEFORGE"
+    className="space-y-6 min-w-0"
+  >
+    <div className="space-y-2">
+      <div className="h-7 w-40 rounded-xl pf-skeleton" />
+      <div className="h-4 w-60 rounded-lg pf-skeleton" />
+    </div>
+    <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="h-5 w-44 rounded-lg pf-skeleton" />
+        <div className="h-5 w-16 rounded-lg pf-skeleton" />
+      </div>
+      <div className="h-14 w-full rounded-2xl pf-skeleton" />
+      <div className="grid grid-cols-2 gap-3">
+        <div className="h-12 rounded-2xl pf-skeleton" />
+        <div className="h-12 rounded-2xl pf-skeleton" />
+      </div>
+    </div>
+    <div className="glass-card rounded-3xl p-5 space-y-3">
+      <div className="h-5 w-36 rounded-lg pf-skeleton" />
+      <div className="h-14 w-full rounded-2xl pf-skeleton" />
+      <div className="h-14 w-full rounded-2xl pf-skeleton" />
+    </div>
+    <span className="sr-only">Wczytywanie widoku PULSEFORGE</span>
+  </div>
+);
+
+export const PlanListSkeleton: React.FC = () => (
+  <section
+    role="status"
+    aria-busy="true"
+    aria-label="Wczytywanie planów treningowych"
+    className="glass-card rounded-3xl p-5 space-y-4"
+  >
+    <div className="flex items-center justify-between gap-3">
+      <div className="h-5 w-44 rounded-lg pf-skeleton" />
+      <div className="h-9 w-24 rounded-xl pf-skeleton" />
+    </div>
+    <div className="space-y-2.5">
+      <div className="h-16 w-full rounded-2xl pf-skeleton" />
+      <div className="h-16 w-full rounded-2xl pf-skeleton" />
+    </div>
+    <span className="sr-only">Wczytywanie planów treningowych</span>
+  </section>
+);

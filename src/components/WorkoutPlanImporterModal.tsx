@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   FileText,
   ImagePlus,
   Loader2,
+  Minimize2,
   Plus,
   Sparkles,
   Trash2,
@@ -14,9 +15,12 @@ import {
 } from 'lucide-react';
 import {
   compressImageFile,
+  isScanCancelledError,
   parseWorkoutPlanApi,
+  SCAN_FAILED_FALLBACK_PL,
   type CompressedImage,
 } from '../services/aiApi';
+import { useBackgroundScan } from '../context/BackgroundScanContext';
 import {
   MUSCLE_GROUP_EMOJIS,
   MUSCLE_GROUP_LABELS,
@@ -54,6 +58,23 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
   onClose,
   onSaveImportedPlan,
 }) => {
+  const {
+    jobs: bgScanJobs,
+    startPlanPhotoScan,
+    cancelJob,
+    retryJob,
+    minimizeJob,
+    dismissJob,
+    consumeJob,
+  } = useBackgroundScan();
+
+  const activePlanJob = useMemo(
+    () => bgScanJobs.find((j) => j.kind === 'plan_photo') || null,
+    [bgScanJobs]
+  );
+  const isPhotoScanning =
+    activePlanJob?.status === 'compressing' || activePlanJob?.status === 'scanning';
+
   const [stage, setStage] = useState<'input' | 'preview'>('input');
   const [inputMode, setInputMode] = useState<'text' | 'screenshot'>('text');
 
@@ -72,19 +93,72 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
   const [saving, setSaving] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textParseCtrlRef = useRef<AbortController | null>(null);
+
+  const openPreviewWithResult = useCallback(
+    (name: string, days: WorkoutDay[]) => {
+      setDraftPlanName(name.trim() || existingPlanName || 'Mój plan treningowy');
+      setDraftDays(days);
+      setSaveMode('new');
+      setErrorMsg(null);
+      setStage('preview');
+    },
+    [existingPlanName]
+  );
 
   useEffect(() => {
     if (!open) return;
-    setStage('input');
     setErrorMsg(null);
     setParsing(false);
     setSaving(false);
-  }, [open]);
+    if (!activePlanJob || activePlanJob.status !== 'success') {
+      setStage('input');
+    }
+  }, [open, activePlanJob]);
+
+  // Auto-consume completed background plan screenshot scan when modal is open
+  useEffect(() => {
+    if (!open || !activePlanJob || activePlanJob.status !== 'success' || !activePlanJob.planResult) {
+      return;
+    }
+    const consumed = consumeJob(activePlanJob.id);
+    if (!consumed?.planResult) return;
+    const structuredDays: WorkoutDay[] = consumed.planResult.days.map((d, dIdx) => ({
+      id: makeSafeId(`imp_day_${dIdx}`),
+      name: d.name,
+      focus: d.focus || 'Trening siłowy',
+      exercises: d.exercises.map((ex, eIdx) => ({
+        id: makeSafeId(`imp_ex_${dIdx}_${eIdx}`),
+        name: ex.name,
+        sets: ex.sets,
+        reps: ex.reps,
+        weightKg: ex.weightKg,
+        restSec: ex.restSec,
+        muscleGroup: resolveImportedExerciseMuscleGroup(ex.name, ex.muscleGroup),
+      })),
+    }));
+    openPreviewWithResult(consumed.planResult.name, structuredDays);
+  }, [activePlanJob, consumeJob, open, openPreviewWithResult]);
+
+  useEffect(() => {
+    if (open && activePlanJob?.status === 'error') {
+      setInputMode('screenshot');
+      setErrorMsg(activePlanJob.errorMessage || SCAN_FAILED_FALLBACK_PL);
+    }
+  }, [activePlanJob, open]);
+
+  useEffect(() => {
+    return () => {
+      textParseCtrlRef.current?.abort();
+    };
+  }, []);
 
   if (!open || typeof document === 'undefined') return null;
 
+  // Never block closing the modal while a photo scan runs in the background!
   const handleResetAndClose = () => {
-    if (parsing || saving) return;
+    if (saving) return;
+    textParseCtrlRef.current?.abort();
     setErrorMsg(null);
     onClose();
   };
@@ -95,26 +169,16 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
     setErrorMsg(null);
     setUploadingImage(true);
     try {
-      const compressed = await compressImageFile(file, 1400);
+      const compressed = await compressImageFile(file);
       setUploadedImage(compressed);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Nie udało się wczytać wybranego zrzutu ekranu.'
-      );
+    } catch {
+      setErrorMsg(SCAN_FAILED_FALLBACK_PL);
     } finally {
       setUploadingImage(false);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
     }
-  };
-
-  const openPreviewWithResult = (name: string, days: WorkoutDay[]) => {
-    setDraftPlanName(name.trim() || existingPlanName || 'Mój plan treningowy');
-    setDraftDays(days);
-    setSaveMode('new');
-    setErrorMsg(null);
-    setStage('preview');
   };
 
   const handleParseWithAI = async () => {
@@ -129,17 +193,26 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
       return;
     }
 
+    // Photo imports run in the non-blocking background queue so the user can close the modal freely!
+    if (inputMode === 'screenshot' && uploadedImage) {
+      startPlanPhotoScan({
+        compressed: uploadedImage,
+        note: screenshotNote.trim() || undefined,
+      });
+      return;
+    }
+
+    textParseCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    textParseCtrlRef.current = ctrl;
+
     setParsing(true);
     try {
       const result = await parseWorkoutPlanApi(
-        inputMode === 'text'
-          ? { rawText: rawText.trim() }
-          : {
-              imageBase64: uploadedImage?.base64,
-              imageMimeType: uploadedImage?.mimeType,
-              rawText: screenshotNote.trim() || undefined,
-            }
+        { rawText: rawText.trim() },
+        { signal: ctrl.signal, timeoutMs: 20_000, retries: 2 }
       );
+      if (ctrl.signal.aborted) return;
 
       if (!result.days || result.days.length === 0) {
         setErrorMsg('AI nie rozpoznało żadnych dni ani ćwiczeń. Spróbuj doprecyzować wejście.');
@@ -163,12 +236,14 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
 
       openPreviewWithResult(result.name, structuredDays);
     } catch (err) {
+      if (ctrl.signal.aborted || isScanCancelledError(err)) return;
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się przeanalizować planu przez AI. Spróbuj ponownie.'
+        'Nie udało się odczytać planu z tekstu. Sprawdź format listy ćwiczeń lub spróbuj ponownie.'
       );
     } finally {
+      if (textParseCtrlRef.current === ctrl) {
+        textParseCtrlRef.current = null;
+      }
       setParsing(false);
     }
   };
@@ -480,7 +555,7 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
                       <div className="space-y-1">
                         <p className="text-sm font-semibold text-white">
                           {uploadingImage
-                            ? 'Przygotowuję zrzut ekranu...'
+                            ? 'Zmniejszam zdjęcie...'
                             : 'Wybierz zrzut ekranu lub zdjęcie planu'}
                         </p>
                         <p className="text-xs text-zinc-400">
@@ -537,9 +612,39 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
               {errorMsg && (
                 <div
                   role="alert"
-                  className="rounded-2xl bg-[#FF5E3A]/12 border border-[#FF5E3A]/35 px-4 py-3 text-xs text-[#FF8C73]"
+                  className="rounded-2xl bg-[#18151A] border border-amber-500/30 p-4 space-y-3"
                 >
-                  {errorMsg}
+                  <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                    {errorMsg}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg(null);
+                        if (inputMode === 'screenshot' && !uploadedImage) {
+                          fileInputRef.current?.click();
+                        } else {
+                          void handleParseWithAI();
+                        }
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white transition-colors"
+                    >
+                      Spróbuj ponownie
+                    </button>
+                    {inputMode === 'screenshot' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setInputMode('text');
+                        }}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.10] border border-white/[0.10] text-xs font-medium text-zinc-200 transition-colors"
+                      >
+                        Wpisz ręcznie
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </>
@@ -825,9 +930,39 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
               {errorMsg && (
                 <div
                   role="alert"
-                  className="rounded-2xl bg-[#FF5E3A]/12 border border-[#FF5E3A]/35 px-4 py-3 text-xs text-[#FF8C73]"
+                  className="rounded-2xl bg-[#18151A] border border-amber-500/30 p-4 space-y-3"
                 >
-                  {errorMsg}
+                  <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                    {errorMsg}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg(null);
+                        if (inputMode === 'screenshot' && !uploadedImage) {
+                          fileInputRef.current?.click();
+                        } else {
+                          void handleParseWithAI();
+                        }
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white transition-colors"
+                    >
+                      Spróbuj ponownie
+                    </button>
+                    {inputMode === 'screenshot' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setInputMode('text');
+                        }}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.10] border border-white/[0.10] text-xs font-medium text-zinc-200 transition-colors"
+                      >
+                        Wpisz ręcznie
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </>
@@ -838,42 +973,88 @@ export const WorkoutPlanImporterModal: React.FC<WorkoutPlanImporterModalProps> =
         <div className="px-4 sm:px-6 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-white/[0.08] bg-[#0B0B0F]/95 backdrop-blur-xl shrink-0">
           {stage === 'input' ? (
             <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                disabled={parsing || uploadingImage}
-                onClick={() => void handleParseWithAI()}
-                className="pf-primary-btn flex-1 min-h-[46px] px-4 py-2.5 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-              >
-                {parsing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              {isPhotoScanning && activePlanJob ? (
+                <>
+                  <div className="flex-1 min-h-[46px] px-4 py-2 rounded-2xl bg-white/[0.05] border border-white/[0.10] text-xs sm:text-sm font-medium text-white flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 text-[#22D3EE] animate-spin shrink-0" aria-hidden="true" />
                     <span>
-                      {inputMode === 'screenshot'
-                        ? 'Gemini odczytuje zrzut ekranu...'
-                        : 'Gemini porządkuje plan...'}
+                      {activePlanJob.status === 'compressing'
+                        ? 'Zmniejszam zdjęcie...'
+                        : 'Odczytuję plan w tle...'}
                     </span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" aria-hidden="true" />
-                    <span>
-                      {inputMode === 'screenshot'
-                        ? 'Rozpoznaj plan ze zdjęcia (AI)'
-                        : 'Analizuj plan przez AI'}
-                    </span>
-                  </>
-                )}
-              </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      minimizeJob(activePlanJob.id, true);
+                      onClose();
+                    }}
+                    className="min-h-[46px] px-4 py-2 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] text-xs sm:text-sm font-semibold text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Minimize2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Tylko w tle</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => cancelJob(activePlanJob.id)}
+                    className="min-h-[46px] px-4 py-2 rounded-2xl bg-red-500/12 hover:bg-red-500/20 border border-red-500/30 text-xs sm:text-sm font-semibold text-red-200 transition-colors whitespace-nowrap"
+                  >
+                    Anuluj
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={parsing || uploadingImage}
+                    onClick={() => {
+                      if (activePlanJob?.status === 'error' && inputMode === 'screenshot') {
+                        setErrorMsg(null);
+                        retryJob(activePlanJob.id);
+                      } else {
+                        if (activePlanJob?.status === 'error') dismissJob(activePlanJob.id);
+                        void handleParseWithAI();
+                      }
+                    }}
+                    className="pf-primary-btn flex-1 min-h-[46px] px-4 py-2.5 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+                  >
+                    {parsing ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        <span>Analizuję tekst planu...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {inputMode === 'screenshot'
+                            ? 'Rozpoznaj plan ze zdjęcia (w tle)'
+                            : 'Analizuj plan przez AI'}
+                        </span>
+                      </>
+                    )}
+                  </button>
 
-              {inputMode === 'text' && (
-                <button
-                  type="button"
-                  disabled={parsing}
-                  onClick={handleParseLocally}
-                  className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.10] text-sm font-medium text-white transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  Szybki podgląd lokalny
-                </button>
+                  {parsing && (
+                    <button
+                      type="button"
+                      onClick={() => textParseCtrlRef.current?.abort()}
+                      className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-red-500/12 hover:bg-red-500/20 border border-red-500/30 text-sm font-semibold text-red-200 transition-colors whitespace-nowrap"
+                    >
+                      Anuluj
+                    </button>
+                  )}
+
+                  {inputMode === 'text' && !parsing && (
+                    <button
+                      type="button"
+                      onClick={handleParseLocally}
+                      className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.10] text-sm font-medium text-white transition-colors whitespace-nowrap"
+                    >
+                      Szybki podgląd lokalny
+                    </button>
+                  )}
+                </>
               )}
             </div>
           ) : (

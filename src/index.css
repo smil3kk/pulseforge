@@ -18,12 +18,12 @@
   --pf-accent-soft: rgba(255, 94, 58, 0.12);
   --pf-btn-gradient: #FF5E3A;
   --pf-btn-text: #FFFFFF;
-  --pf-btn-shadow: 0 2px 10px -2px rgba(255, 94, 58, 0.32);
-  --pf-fab-gradient: #1E1E24;
-  --pf-fab-text: #FFFFFF;
-  --pf-fab-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
-  --pf-ambient-bg: radial-gradient(ellipse 70% 45% at 50% -10%, rgba(255, 255, 255, 0.03) 0%, transparent 65%);
-  --pf-hud-glow: radial-gradient(ellipse 70% 50% at 50% -10%, rgba(255, 94, 58, 0.12), transparent 80%);
+  --pf-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px -4px rgba(255, 94, 58, 0.42);
+  --pf-fab-gradient: #18181E;
+  --pf-fab-text: #FAFAFA;
+  --pf-fab-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --pf-ambient-bg: radial-gradient(ellipse 68% 40% at 50% -12%, rgba(255, 255, 255, 0.03) 0%, transparent 62%);
+  --pf-hud-glow: none;
 }
 
 :root[data-neon-theme="cyber-lime"] {
@@ -79,22 +79,25 @@
 
 @layer base {
   html {
-    background-color: #0B0B0E;
+    background-color: #09090B;
     color: #FAFAFA;
     font-family: var(--font-sans);
     color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
-    overflow-x: clip;
+    overflow-x: hidden;
   }
 
   body {
-    background-color: #0B0B0E;
+    background-color: #09090B;
     color: #FAFAFA;
-    overflow-x: clip;
+    overflow-x: hidden;
   }
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
+    letter-spacing: -0.02em;
     text-wrap: balance;
   }
 
@@ -105,19 +108,33 @@
 }
 
 .glass-card {
-  background: #141418;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #121216;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.35);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .glass-surface {
-  background: #111115;
+  background: #0E0E12;
   border: 1px solid rgba(255, 255, 255, 0.08);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .glass-bar {
-  background: rgba(11, 11, 14, 0.92);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(9, 9, 11, 0.84);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
 }
 
 .pf-primary-btn {

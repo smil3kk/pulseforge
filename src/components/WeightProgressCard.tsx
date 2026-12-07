@@ -616,7 +616,7 @@ export const WeightProgressCard: React.FC<WeightProgressCardProps> = ({
               onClick={() => setChartMode('weight')}
               className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                 chartMode === 'weight'
-                  ? 'bg-[#22D3EE]/20 text-white border border-[#22D3EE]/45 shadow-[0_0_16px_rgba(34,211,238,0.18)]'
+                  ? 'bg-[#22D3EE]/16 text-white border border-[#22D3EE]/45'
                   : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
               }`}
             >
@@ -630,7 +630,7 @@ export const WeightProgressCard: React.FC<WeightProgressCardProps> = ({
               onClick={() => setChartMode('pr')}
               className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                 chartMode === 'pr'
-                  ? 'bg-[#F59E0B]/20 text-[#FDE68A] border border-[#F59E0B]/45 shadow-[0_0_16px_rgba(245,158,11,0.18)]'
+                  ? 'bg-[#F59E0B]/16 text-[#FDE68A] border border-[#F59E0B]/45'
                   : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
               }`}
             >

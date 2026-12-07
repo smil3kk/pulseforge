@@ -3,7 +3,7 @@ import type {
   SessionExerciseSwap,
   WorkoutExercise,
 } from '../types/app';
-import { inferMuscleGroupFromName } from './exercises';
+import { classifyExercise } from './exerciseClassifier';
 
 export const MAX_TECHNICAL_NOTE_LENGTH = 300;
 
@@ -28,8 +28,8 @@ export function buildSessionSwappedExercise(
   original: WorkoutExercise,
   alternative: ExerciseAlternativeOption
 ): WorkoutExercise {
-  const muscleGroup = original.muscleGroup || inferMuscleGroupFromName(original.name);
   const cleanName = alternative.name.trim().slice(0, 100) || original.name;
+  const muscleGroup = classifyExercise(cleanName, original.muscleGroup).primary;
   const cleanCue = alternative.cue.trim().slice(0, 220) || original.cue;
   const cleanReps = (alternative.defaultReps || '').trim().slice(0, 24) || original.reps;
 

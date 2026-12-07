@@ -209,7 +209,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
       setErrorMessage(
         error instanceof Error
           ? error.message
-          : 'Nie udało się uzyskać odpowiedzi od PULSEFORGE AI Coach.'
+          : 'Nie udało się uzyskać odpowiedzi od Trenera AI PULSEFORGE.'
       );
     } finally {
       setSending(false);
@@ -254,8 +254,8 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          aria-label="Otwórz czat PULSEFORGE AI Coach"
-          className="fixed right-4 lg:right-6 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 z-40 group h-14 px-4 rounded-2xl flex items-center gap-2.5 font-semibold text-sm transition-transform active:scale-95 hover:scale-[1.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+          aria-label="Otwórz czat Trenera AI PULSEFORGE"
+          className="fixed right-3.5 lg:right-6 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 z-40 group h-12 w-12 sm:w-auto sm:h-13 sm:px-4 rounded-2xl flex items-center justify-center gap-2 font-semibold text-sm transition-transform active:scale-95 hover:scale-[1.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           style={{
             background: 'var(--pf-fab-gradient)',
             color: 'var(--pf-fab-text)',
@@ -266,7 +266,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
             className="w-5 h-5 text-white shrink-0"
             aria-hidden="true"
           />
-          <span className="hidden sm:inline tracking-tight whitespace-nowrap">AI Coach</span>
+          <span className="hidden sm:inline tracking-tight whitespace-nowrap">Trener AI</span>
         </button>
       )}
 
@@ -284,30 +284,23 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
               }
             }}
           >
-            <div className="glass-card w-full sm:w-[440px] h-[89dvh] sm:h-[calc(100dvh-2rem)] sm:m-4 rounded-t-3xl sm:rounded-3xl border-white/[0.12] flex flex-col overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
+            <div className="glass-card w-full sm:w-[440px] h-[89dvh] sm:h-[calc(100dvh-2rem)] sm:m-4 rounded-t-3xl sm:rounded-3xl border-white/10 flex flex-col overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
               {/* Top Header */}
-              <div className="px-4 pt-4 pb-3 border-b border-white/[0.08] space-y-3 shrink-0 bg-[#0D0D12]/80">
+              <div className="px-4 pt-4 pb-3 border-b border-white/10 space-y-3 shrink-0 bg-[#09090B]/85 backdrop-blur-xl">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-                      style={{
-                        background:
-                          'linear-gradient(135deg, rgba(255,94,58,0.22) 0%, rgba(168,85,247,0.26) 55%, rgba(6,182,212,0.24) 100%)',
-                        border: '1px solid rgba(168,85,247,0.45)',
-                      }}
-                    >
-                      <Sparkles className="w-4 h-4 text-[#22D3EE]" aria-hidden="true" />
+                    <div className="w-9 h-9 rounded-xl bg-white/[0.06] border border-white/[0.10] flex items-center justify-center shrink-0">
+                      <Sparkles className="w-4 h-4 text-zinc-200" aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
                       <h2
                         id="ai-coach-chat-title"
-                        className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate font-display"
+                        className="text-sm sm:text-base font-bold tracking-tight text-white truncate font-display"
                       >
-                        PULSEFORGE AI Coach
+                        Trener AI
                       </h2>
                       <p className="text-[11px] text-zinc-400 truncate">
-                        Widzi Twój cel, dietę, kroki, sen i plan FBW
+                        Cel, dieta, kroki, sen i plan
                       </p>
                     </div>
                   </div>
@@ -328,7 +321,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                     <button
                       type="button"
                       onClick={() => setOpen(false)}
-                      aria-label="Zamknij czat AI Coach"
+                      aria-label="Zamknij czat Trenera AI"
                       className="min-h-[38px] min-w-[38px] rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors shrink-0"
                     >
                       <X className="w-5 h-5" aria-hidden="true" />
@@ -336,35 +329,29 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                   </div>
                 </div>
 
-                {/* Live Context Summary Bar (compact, transparent reference of today's state) */}
-                <div className="flex items-center gap-2 overflow-x-auto pb-0.5 text-[11px] text-zinc-300 font-mono tabular-nums">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border whitespace-nowrap shrink-0 ${
-                      contextPayload.dayType === 'rest'
-                        ? 'bg-[#22D3EE]/12 border-[#22D3EE]/35 text-[#67E8F9]'
-                        : 'bg-[#FF5E3A]/12 border-[#FF5E3A]/35 text-[#FF9B82]'
-                    }`}
-                  >
+                {/* Live Context Summary Bar (calm neutral pills, icons carry status color) */}
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 text-[11px] text-zinc-300 font-mono tabular-nums">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-zinc-200 whitespace-nowrap shrink-0">
                     {contextPayload.dayType === 'rest' ? (
-                      <BatteryCharging className="w-3 h-3 text-[#22D3EE]" aria-hidden="true" />
+                      <BatteryCharging className="w-3 h-3 text-[#10B981]" aria-hidden="true" />
                     ) : (
-                      <Dumbbell className="w-3 h-3 text-[#FF5E3A]" aria-hidden="true" />
+                      <Dumbbell className="w-3 h-3 text-[var(--pf-accent)]" aria-hidden="true" />
                     )}
                     <span>
                       {contextPayload.dayType === 'rest' ? 'Nietreningowy' : 'Treningowy'}
                     </span>
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/45 border border-white/[0.07] whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] whitespace-nowrap shrink-0">
                     <Flame className="w-3 h-3 text-[#FF5E3A]" aria-hidden="true" />
                     <span>
                       {contextPayload.nutritionToday.eatenKcal}/{contextPayload.nutritionToday.goalKcal} kcal
                     </span>
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/45 border border-white/[0.07] whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] whitespace-nowrap shrink-0">
                     <Footprints className="w-3 h-3 text-[#22D3EE]" aria-hidden="true" />
                     <span>{contextPayload.stepsToday.steps.toLocaleString('pl-PL')} kr.</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/45 border border-white/[0.07] whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] whitespace-nowrap shrink-0">
                     <Moon className="w-3 h-3 text-[#10B981]" aria-hidden="true" />
                     <span>
                       {contextPayload.latestSleep
@@ -372,7 +359,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                         : 'Brak snu'}
                     </span>
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/45 border border-white/[0.07] whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] whitespace-nowrap shrink-0">
                     <Dumbbell className="w-3 h-3 text-[#A855F7]" aria-hidden="true" />
                     <span>{activeDayShort}</span>
                   </span>
@@ -422,17 +409,9 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                         <div
                           className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm ${
                             isUser
-                              ? 'text-white rounded-br-md border border-[#FF5E3A]/35'
-                              : 'bg-black/50 border border-white/[0.09] text-zinc-200 rounded-bl-md'
+                              ? 'bg-white/[0.10] border border-white/[0.14] text-white rounded-br-md'
+                              : 'bg-black/45 border border-white/[0.08] text-zinc-200 rounded-bl-md'
                           }`}
-                          style={
-                            isUser
-                              ? {
-                                  background:
-                                    'linear-gradient(135deg, rgba(255, 94, 58, 0.28) 0%, rgba(168, 85, 247, 0.30) 100%)',
-                                }
-                              : undefined
-                          }
                         >
                           {isUser ? (
                             <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
@@ -441,7 +420,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                           )}
                         </div>
                         <span className="text-[10px] text-zinc-500 mt-1 px-1 font-mono tabular-nums">
-                          {isUser ? 'Ty' : 'AI Coach'} · {formatChatTime(msg.createdAtMs)}
+                          {isUser ? 'Ty' : 'Trener AI'} · {formatChatTime(msg.createdAtMs)}
                         </span>
                       </div>
                     );
@@ -450,9 +429,9 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
 
                 {sending && (
                   <div className="flex items-start">
-                    <div className="rounded-2xl rounded-bl-md bg-black/50 border border-[#22D3EE]/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-zinc-300">
-                      <Loader2 className="w-3.5 h-3.5 text-[#22D3EE] animate-spin shrink-0" aria-hidden="true" />
-                      <span>AI Coach analizuje Twój dzień...</span>
+                    <div className="rounded-2xl rounded-bl-md bg-black/50 border border-white/[0.10] px-3.5 py-2.5 flex items-center gap-2 text-xs text-zinc-300">
+                      <Loader2 className="w-3.5 h-3.5 text-zinc-200 animate-spin shrink-0" aria-hidden="true" />
+                      <span>Trener AI analizuje Twój dzień...</span>
                     </div>
                   </div>
                 )}
@@ -470,11 +449,11 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
               </div>
 
               {/* Bottom Quick Chips + Input Bar */}
-              <div className="border-t border-white/[0.08] bg-[#0B0B10]/90 px-3.5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] space-y-2.5 shrink-0">
+              <div className="border-t border-white/10 bg-[#09090B]/92 px-3.5 pt-3 pb-[calc(0.85rem+env(safe-area-inset-bottom,0px))] space-y-2.5 shrink-0">
                 {/* Horizontally Scrollable Quick Chips */}
                 <div
-                  className="flex items-center gap-2 overflow-x-auto pb-1 -mx-0.5 px-0.5"
-                  aria-label="Szybkie pytania do AI Coacha"
+                  className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-0.5 px-0.5"
+                  aria-label="Szybkie pytania do Trenera AI"
                 >
                   {QUICK_CHAT_CHIPS.map((chip) => (
                     <button
@@ -482,7 +461,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                       type="button"
                       disabled={sending}
                       onClick={() => void sendMessage(chip.prompt)}
-                      className="min-h-[34px] px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-[#22D3EE]/15 border border-white/[0.10] hover:border-[#22D3EE]/40 text-xs font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 transition-colors disabled:opacity-45"
+                      className="min-h-[34px] px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.08] text-xs font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 transition-colors disabled:opacity-45"
                     >
                       {chip.label}
                     </button>
@@ -492,7 +471,7 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                 {/* Message Composer */}
                 <form onSubmit={handleSubmit} className="flex items-end gap-2">
                   <label htmlFor="ai-coach-chat-input" className="sr-only">
-                    Napisz wiadomość do PULSEFORGE AI Coach
+                    Napisz wiadomość do Trenera AI PULSEFORGE
                   </label>
                   <textarea
                     ref={inputRef}
@@ -504,22 +483,19 @@ export const AICoachChat: React.FC<AICoachChatProps> = ({
                     disabled={sending}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={handleKeyDown}
-                    placeholder="Zapytaj o dietę, FBW, zamiennik, sen..."
-                    className="flex-1 min-h-[44px] max-h-28 resize-none rounded-2xl bg-black/55 border border-white/[0.12] px-3.5 py-2.5 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#22D3EE]/70"
+                    placeholder="Zapytaj Trenera AI..."
+                    className="flex-1 min-w-0 min-h-[44px] max-h-28 resize-none rounded-2xl bg-black/55 border border-white/[0.12] px-3.5 py-2.5 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
                   />
                   <button
                     type="submit"
                     disabled={sending || !draft.trim()}
                     aria-label="Wyślij wiadomość"
-                    className="min-h-[44px] min-w-[44px] rounded-2xl flex items-center justify-center text-[#09090B] font-bold transition-all disabled:opacity-40 shrink-0"
-                    style={{
-                      background: 'linear-gradient(135deg, #FF5E3A 0%, #A855F7 55%, #22D3EE 100%)',
-                    }}
+                    className="pf-primary-btn min-h-[44px] min-w-[44px] rounded-2xl flex items-center justify-center font-bold transition-all disabled:opacity-40 shrink-0"
                   >
                     {sending ? (
-                      <Loader2 className="w-4 h-4 text-white animate-spin" aria-hidden="true" />
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                     ) : (
-                      <Send className="w-4 h-4 text-white" aria-hidden="true" />
+                      <Send className="w-4 h-4" aria-hidden="true" />
                     )}
                   </button>
                 </form>

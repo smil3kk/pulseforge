@@ -112,7 +112,7 @@ export const FitnessRings: React.FC<FitnessRingsProps> = ({
   return (
     <section
       aria-label="Pierścienie postępu dnia"
-      className="glass-card rounded-3xl p-4 sm:p-6 space-y-4 sm:space-y-5 overflow-hidden"
+      className="glass-card rounded-3xl p-5 sm:p-6 space-y-5 overflow-hidden"
     >
       {/* Top Header with Title & Active Day Mode Target Pill (full width so it never clips on narrow mobile) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -150,7 +150,6 @@ export const FitnessRings: React.FC<FitnessRingsProps> = ({
                       strokeDashoffset={offset}
                       style={{
                         transition: 'stroke-dashoffset 900ms cubic-bezier(0.16, 1, 0.3, 1)',
-                        filter: `drop-shadow(0 0 6px ${ring.color}66)`,
                       }}
                     />
                   </g>
@@ -241,7 +240,7 @@ export const FitnessRings: React.FC<FitnessRingsProps> = ({
       </div>
 
       {/* 5 Individual Animated Progress Rings */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-4 border-t border-white/[0.07]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 pt-4 border-t border-white/10">
         {metrics.map((metric, idx) => {
           const r = 24;
           const circ = 2 * Math.PI * r;
@@ -251,9 +250,9 @@ export const FitnessRings: React.FC<FitnessRingsProps> = ({
           return (
             <div
               key={metric.id}
-              className={`rounded-2xl bg-white/[0.03] border border-white/[0.06] p-3 sm:p-3.5 flex items-center gap-2.5 sm:gap-3 ${isLastOddMobile}`}
+              className={`rounded-2xl bg-[#0E0E12] border border-white/[0.08] p-3 sm:p-3.5 flex items-center gap-2.5 sm:gap-3 min-w-0 overflow-hidden ${isLastOddMobile}`}
             >
-              <div className="relative w-12 h-12 sm:w-14 sm:h-14 shrink-0 flex items-center justify-center">
+              <div className="relative w-10 h-10 sm:w-12 sm:h-12 shrink-0 flex items-center justify-center">
                 <svg className="w-full h-full -rotate-90" viewBox="0 0 60 60" aria-hidden="true">
                   <circle
                     cx="30"
@@ -275,23 +274,22 @@ export const FitnessRings: React.FC<FitnessRingsProps> = ({
                     strokeDashoffset={offset}
                     style={{
                       transition: `stroke-dashoffset ${750 + idx * 90}ms cubic-bezier(0.16, 1, 0.3, 1)`,
-                      filter: `drop-shadow(0 0 5px ${metric.color}55)`,
                     }}
                   />
                 </svg>
-                <span className="absolute font-mono tabular-nums text-[11px] font-bold text-white">
+                <span className="absolute font-mono tabular-nums text-[10px] sm:text-[11px] font-bold text-white">
                   {metric.pct}%
                 </span>
               </div>
 
-              <div className="min-w-0">
-                <p className="text-xs font-medium" style={{ color: metric.color }}>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] sm:text-xs font-medium leading-tight" style={{ color: metric.color }}>
                   {metric.label}
                 </p>
-                <p className="font-mono tabular-nums text-sm font-bold text-white truncate mt-0.5">
+                <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-white leading-tight mt-0.5 whitespace-nowrap">
                   {metric.valueText}
                 </p>
-                <p className="font-mono tabular-nums text-[11px] text-zinc-400 truncate">
+                <p className="font-mono tabular-nums text-[10px] sm:text-[11px] text-zinc-400 leading-tight whitespace-nowrap">
                   {metric.targetText}
                 </p>
               </div>

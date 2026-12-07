@@ -181,7 +181,7 @@ export const SurplusSpreadModal: React.FC<SurplusSpreadModalProps> = ({
                   }}
                   className={`min-h-[58px] px-3 py-2.5 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all ${
                     active
-                      ? 'bg-[#F59E0B]/18 border-[#F59E0B]/60 text-white shadow-[0_0_18px_rgba(245,158,11,0.18)]'
+                      ? 'bg-[#F59E0B]/16 border-[#F59E0B]/55 text-white'
                       : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300'
                   }`}
                 >

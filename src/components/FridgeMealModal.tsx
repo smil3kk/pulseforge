@@ -109,12 +109,8 @@ export const FridgeMealModal: React.FC<FridgeMealModalProps> = ({
         mealType: MEAL_TYPE_LABELS[mealType],
       });
       setRecipe(result);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się ułożyć przepisu przez AI. Spróbuj ponownie za chwilę.'
-      );
+    } catch {
+      setError('Nie udało się ułożyć przepisu. Sprawdź składniki i spróbuj ponownie.');
     } finally {
       setLoading(false);
     }

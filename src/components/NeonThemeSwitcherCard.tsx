@@ -33,9 +33,9 @@ export const NeonThemeSwitcherCard: React.FC<NeonThemeSwitcherCardProps> = ({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-0.5">
-          <h2 className="text-base font-bold text-white">Motyw Neonowy</h2>
+          <h2 className="text-base font-bold text-white">Kolor akcentu</h2>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Zmień główny akcent świetlny aplikacji. Wybór zapisuje się automatycznie na Twoim urządzeniu i koncie.
+            Zmień główny kolor akcentu aplikacji. Wybór zapisuje się automatycznie na Twoim urządzeniu i koncie.
           </p>
         </div>
         <div
@@ -106,10 +106,10 @@ export const NeonThemeSwitcherCard: React.FC<NeonThemeSwitcherCardProps> = ({
               </div>
 
               <div className="min-w-0">
-                <p className="text-xs sm:text-[13px] font-bold text-white leading-snug truncate">
+                <p className="text-xs sm:text-[13px] font-bold text-white leading-snug">
                   {preset.label}
                 </p>
-                <p className="text-[11px] text-zinc-400 leading-tight truncate mt-0.5">
+                <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">
                   {isBusy ? 'Zapisywanie...' : preset.subtitle}
                 </p>
               </div>

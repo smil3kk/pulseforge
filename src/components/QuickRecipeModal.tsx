@@ -131,12 +131,8 @@ export const QuickRecipeModal: React.FC<QuickRecipeModalProps> = ({
         mealType: MEAL_TYPE_LABELS[mealType],
       });
       setRecipe(result);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się wygenerować szybkiego przepisu. Spróbuj ponownie za chwilę.'
-      );
+    } catch {
+      setError('Nie udało się wygenerować szybkiego przepisu. Spróbuj ponownie za chwilę.');
     } finally {
       setLoading(false);
     }
@@ -257,7 +253,7 @@ export const QuickRecipeModal: React.FC<QuickRecipeModalProps> = ({
                   }}
                   className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                     active
-                      ? 'bg-[#FF5E3A]/18 border-[#FF5E3A]/60 text-white shadow-[0_0_18px_rgba(255,94,58,0.18)]'
+                      ? 'bg-[#FF5E3A]/16 border-[#FF5E3A]/55 text-white'
                       : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300'
                   }`}
                 >
@@ -296,7 +292,7 @@ export const QuickRecipeModal: React.FC<QuickRecipeModalProps> = ({
                   }}
                   className={`min-h-[42px] px-3 py-2 rounded-2xl border text-xs font-semibold font-mono tabular-nums flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                     active
-                      ? 'bg-[#A855F7]/18 border-[#A855F7]/60 text-white shadow-[0_0_16px_rgba(168,85,247,0.18)]'
+                      ? 'bg-[#A855F7]/16 border-[#A855F7]/55 text-white'
                       : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300'
                   }`}
                 >

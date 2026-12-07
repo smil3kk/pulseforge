@@ -16,8 +16,8 @@ export interface NeonThemePreset {
 export const NEON_THEME_PRESETS: NeonThemePreset[] = [
   {
     id: 'pulseforge',
-    label: 'PulseForge (Domyślny)',
-    subtitle: 'Ognisty koral i neonowy fiolet',
+    label: 'Koral',
+    subtitle: 'Domyślny akcent',
     accentHex: '#FF5E3A',
     secondaryHex: '#EC4899',
     tertiaryHex: '#A855F7',
@@ -25,8 +25,8 @@ export const NEON_THEME_PRESETS: NeonThemePreset[] = [
   },
   {
     id: 'cyber-lime',
-    label: 'Cyber Lime',
-    subtitle: 'Elektryczna limonka i szmaragd',
+    label: 'Limonka',
+    subtitle: 'Świeży zielony',
     accentHex: '#84CC16',
     secondaryHex: '#4ADE80',
     tertiaryHex: '#22D3EE',
@@ -34,8 +34,8 @@ export const NEON_THEME_PRESETS: NeonThemePreset[] = [
   },
   {
     id: 'crimson-iron',
-    label: 'Crimson Iron',
-    subtitle: 'Karmazynowa stal i głęboki rubin',
+    label: 'Karmazyn',
+    subtitle: 'Głęboka czerwień',
     accentHex: '#EF4444',
     secondaryHex: '#E11D48',
     tertiaryHex: '#F97316',
@@ -43,8 +43,8 @@ export const NEON_THEME_PRESETS: NeonThemePreset[] = [
   },
   {
     id: 'ice-cyan',
-    label: 'Ice Cyan',
-    subtitle: 'Lodowy cyjan i świetlisty kobalt',
+    label: 'Cyjan',
+    subtitle: 'Chłodny błękit',
     accentHex: '#22D3EE',
     secondaryHex: '#38BDF8',
     tertiaryHex: '#3B82F6',

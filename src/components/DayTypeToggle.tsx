@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { BatteryCharging, Dumbbell } from 'lucide-react';
 import type { DayType, MacroTargets } from '../types/app';
 
@@ -19,12 +19,25 @@ export const DayTypeToggle: React.FC<DayTypeToggleProps> = ({
   queuedVariantName,
   onChange,
 }) => {
+  const [saving, setSaving] = useState(false);
   const isTraining = dayType === 'training';
   const activeMacros = isTraining ? trainingMacros : restMacros;
   const adjustmentLabel =
     restDayCalorieAdjustment > 0
       ? `+${restDayCalorieAdjustment} kcal`
       : `${restDayCalorieAdjustment} kcal`;
+
+  const handleSelect = async (nextDayType: DayType) => {
+    if (saving || dayType === nextDayType) return;
+    setSaving(true);
+    try {
+      await onChange(nextDayType);
+    } catch {
+      // Błąd zapisu typu dnia jest obsługiwany i wyświetlany jako komunikat toast w App.tsx
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <section
@@ -34,16 +47,17 @@ export const DayTypeToggle: React.FC<DayTypeToggleProps> = ({
       <div
         role="group"
         aria-label="Przełącznik typu dnia"
-        className="grid grid-cols-2 gap-2"
+        className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#09090B] border border-white/[0.08]"
       >
         <button
           type="button"
           aria-pressed={isTraining}
-          onClick={() => void onChange('training')}
-          className={`min-h-[46px] min-w-0 px-2 sm:px-3 py-2 rounded-2xl border text-[11px] sm:text-sm leading-tight text-center font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors active:scale-[0.98] ${
+          disabled={saving}
+          onClick={() => void handleSelect('training')}
+          className={`min-h-[44px] min-w-0 px-2.5 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm leading-tight text-center font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-all active:scale-[0.98] disabled:opacity-70 ${
             isTraining
-              ? 'bg-white/[0.08] border-white/[0.18] text-white'
-              : 'bg-[#0B0B0E]/70 border-white/[0.06] text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+              ? 'bg-white/[0.11] border-white/15 text-white shadow-sm'
+              : 'bg-transparent border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Dumbbell
@@ -56,15 +70,16 @@ export const DayTypeToggle: React.FC<DayTypeToggleProps> = ({
         <button
           type="button"
           aria-pressed={!isTraining}
-          onClick={() => void onChange('rest')}
-          className={`min-h-[46px] min-w-0 px-2 sm:px-3 py-2 rounded-2xl border text-[11px] sm:text-sm leading-tight text-center font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors active:scale-[0.98] ${
+          disabled={saving}
+          onClick={() => void handleSelect('rest')}
+          className={`min-h-[44px] min-w-0 px-2.5 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm leading-tight text-center font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-all active:scale-[0.98] disabled:opacity-70 ${
             !isTraining
-              ? 'bg-emerald-500/12 border-emerald-500/35 text-white'
-              : 'bg-[#0B0B0E]/70 border-white/[0.06] text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+              ? 'bg-white/[0.11] border-white/15 text-white shadow-sm'
+              : 'bg-transparent border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <BatteryCharging
-            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${!isTraining ? 'text-emerald-400' : 'text-zinc-500'}`}
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${!isTraining ? 'text-[#10B981]' : 'text-zinc-500'}`}
             aria-hidden="true"
           />
           <span>Dzień Nietreningowy</span>
@@ -83,7 +98,7 @@ export const DayTypeToggle: React.FC<DayTypeToggleProps> = ({
             ) : null}
           </p>
         ) : (
-          <p className="text-emerald-400">
+          <p className="text-[#10B981]">
             Kolejka FBW wstrzymana
             {queuedVariantName ? (
               <>
@@ -100,7 +115,7 @@ export const DayTypeToggle: React.FC<DayTypeToggleProps> = ({
             {activeMacros.fat}g
           </span>
         ) : !isTraining && restDayCalorieAdjustment !== 0 ? (
-          <span className="font-mono tabular-nums text-emerald-400 font-medium">
+          <span className="font-mono tabular-nums text-[#10B981] font-medium">
             Korekta kalorii: {adjustmentLabel}
           </span>
         ) : null}

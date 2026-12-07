@@ -1,6 +1,7 @@
 import type { ExerciseLibraryItem } from '../types/app';
+import { inferExerciseEquipment } from '../utils/exerciseClassifier';
 
-export const BUILTIN_EXERCISE_LIBRARY: ExerciseLibraryItem[] = [
+const RAW_BUILTIN_EXERCISE_LIBRARY: ExerciseLibraryItem[] = [
   // 1. Klatka piersiowa
   {
     id: 'lib_klatka_1',
@@ -172,7 +173,18 @@ export const BUILTIN_EXERCISE_LIBRARY: ExerciseLibraryItem[] = [
     id: 'lib_barki_7',
     name: 'Unoszenie hantli w opadzie tułowia (tył barku)',
     muscleGroup: 'barki',
+    equipment: 'Hantle',
     cue: 'Pochyl tułów równolegle do podłoża, unoś hantle w bok z lekko ugiętymi łokciami skupiając się na tyle barku.',
+    defaultReps: '12-15',
+    defaultSets: 3,
+    defaultRestSec: 60,
+  },
+  {
+    id: 'lib_barki_8',
+    name: 'Wznosy hantli przodem naprzemiennie',
+    muscleGroup: 'barki',
+    equipment: 'Hantle',
+    cue: 'Unoś hantle przed siebie do linii barków chwytem neutralnym lub nachwytem, bez kołysania tułowiem.',
     defaultReps: '12-15',
     defaultSets: 3,
     defaultRestSec: 60,
@@ -509,9 +521,17 @@ export const BUILTIN_EXERCISE_LIBRARY: ExerciseLibraryItem[] = [
     id: 'lib_kardio_5',
     name: 'Skakanka (interwały / rozgrzewka)',
     muscleGroup: 'kardio',
+    equipment: 'Masa ciała',
     cue: 'Niskie, sprężyste podskoki na śródstopiu, kręć linką samymi nadgarstkami z łokciami przy ciele.',
     defaultReps: '10 min',
     defaultSets: 1,
     defaultRestSec: 60,
   },
 ];
+
+export const BUILTIN_EXERCISE_LIBRARY: ExerciseLibraryItem[] = RAW_BUILTIN_EXERCISE_LIBRARY.map(
+  (item) => ({
+    ...item,
+    equipment: inferExerciseEquipment(item.name, item.cue, item.equipment),
+  })
+);

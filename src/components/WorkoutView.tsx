@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   BookOpen,
   Calculator,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -16,15 +17,18 @@ import {
   Loader2,
   PauseCircle,
   Pencil,
+  Play,
   Plus,
   Repeat2,
   Save,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Trophy,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   createBlankWorkoutPlanDraft,
@@ -43,6 +47,8 @@ import {
   MUSCLE_GROUP_LABELS,
   MUSCLE_GROUP_ORDER,
   MUSCLE_GROUP_SHORT_LABELS,
+  type AutoScheduleConfig,
+  type CalendarDayOverride,
   type DailyDayType,
   type DayType,
   type DeloadModeState,
@@ -54,10 +60,12 @@ import {
   type PlateauAuditResponse,
   type SessionExerciseSwap,
   type SleepLog,
+  type TrainingCalendarState,
   type WorkoutAdaptation,
   type WorkoutDay,
   type WorkoutExercise,
   type WorkoutPlan,
+  type WorkoutSubTab,
 } from '../types/app';
 import { getNextWorkoutIndex, normalizeWorkoutIndex } from '../utils/dayType';
 import {
@@ -105,16 +113,26 @@ import {
 } from '../utils/plateauDeload';
 import type { AutopilotWorkoutReadiness } from '../utils/autopilot';
 import { parsePolishWorkoutSetTranscript } from '../utils/voiceQuickLog';
+import {
+  resolveCopyPreviousSetTarget,
+  resolveLastSessionSetHint,
+} from '../utils/convenience';
+import { useBackgroundScan } from '../context/BackgroundScanContext';
+import { useUndo } from '../context/UndoContext';
 import { AiSwapAlternativesPanel } from './AiSwapAlternativesPanel';
+import { CollapsibleSection } from './CollapsibleSection';
 import { DayTypeToggle } from './DayTypeToggle';
 import { DeloadBanner } from './DeloadBanner';
 import { ExerciseLibraryModal } from './ExerciseLibraryModal';
 import { ExerciseTechNoteField } from './ExerciseTechNoteField';
+import { FreestyleWorkoutModal } from './FreestyleWorkoutModal';
 import { GymHudMode } from './GymHudMode';
 import { MuscleRecoveryMapCard } from './MuscleRecoveryMapCard';
 import { PlanLibraryModal } from './PlanLibraryModal';
+import { PlanListSkeleton } from './SkeletonLoaders';
 import { PlateCalculatorSheet } from './PlateCalculatorSheet';
 import { PlateauAuditPanel } from './PlateauAuditPanel';
+import { TrainingCalendarView } from './TrainingCalendarView';
 import {
   VoiceErrorNotice,
   VoiceListeningIndicator,
@@ -182,10 +200,17 @@ interface WorkoutViewProps {
     exerciseName: string;
     weightKg: number;
     reps: number;
-  }) => Promise<{ stat: ExerciseStat; isNewPr: boolean }>;
+  }) => Promise<{ stat: ExerciseStat; previousStat?: ExerciseStat | null; isNewPr: boolean }>;
+  onRestoreExerciseStat?: (exerciseKey: string, previousStat: ExerciseStat | null) => Promise<void>;
   onSaveExerciseNote: (exerciseName: string, note: string) => Promise<void>;
   onActivateDeload: () => Promise<void>;
   onDeactivateDeload: () => Promise<void>;
+  trainingCalendar: TrainingCalendarState;
+  activeSubTab?: WorkoutSubTab;
+  onChangeSubTab?: (tab: WorkoutSubTab) => void;
+  onSaveAutoSchedule: (config: AutoScheduleConfig) => Promise<void>;
+  onSetCalendarOverride: (dateKey: string, override: CalendarDayOverride | null) => Promise<void>;
+  onMarkFreestyleCompleted: (sessionName: string) => Promise<void>;
 }
 
 const ROTATION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
@@ -230,10 +255,25 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   onAddCustomExercise,
   onDeleteCustomExercise,
   onLogExerciseSet,
+  onRestoreExerciseStat,
   onSaveExerciseNote,
   onActivateDeload,
   onDeactivateDeload,
+  trainingCalendar,
+  activeSubTab,
+  onChangeSubTab,
+  onSaveAutoSchedule,
+  onSetCalendarOverride,
+  onMarkFreestyleCompleted,
 }) => {
+  const [internalSubTab, setInternalSubTab] = useState<WorkoutSubTab>('plans');
+  const currentSubTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (tab: WorkoutSubTab) => {
+    setInternalSubTab(tab);
+    onChangeSubTab?.(tab);
+  };
+  const [freestyleOpen, setFreestyleOpen] = useState(false);
+  const [freestyleInitialDay, setFreestyleInitialDay] = useState<WorkoutDay | null>(null);
   const [planName, setPlanName] = useState(workoutPlan?.name || '');
   const [planNotes, setPlanNotes] = useState(workoutPlan?.notes || '');
   const [days, setDays] = useState<WorkoutDay[]>(workoutPlan?.days || []);
@@ -273,7 +313,11 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   const [hudMode, setHudMode] = useState(false);
   const [hudStartIndex, setHudStartIndex] = useState(0);
   const [sessionSetsDone, setSessionSetsDone] = useState<Record<string, number>>({});
+  const [lastLoggedSetByExId, setLastLoggedSetByExId] = useState<
+    Record<string, { weightKg: number; reps: number }>
+  >({});
   const [recentPrKeys, setRecentPrKeys] = useState<Record<string, boolean>>({});
+  const { pushUndo } = useUndo();
   const [inlineDrafts, setInlineDrafts] = useState<Record<string, { weight: string; reps: string }>>({});
   const [loggingExId, setLoggingExId] = useState<string | null>(null);
   const [plateCalcTarget, setPlateCalcTarget] = useState<{
@@ -304,6 +348,18 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
 
   // AI Workout Plan Importer modal (Text / Screenshot + Editable Preview)
   const [showImporterModal, setShowImporterModal] = useState(false);
+  const { pendingIntent: bgScanIntent, clearIntent: clearBgScanIntent } = useBackgroundScan();
+
+  useEffect(() => {
+    if (!bgScanIntent || bgScanIntent.kind !== 'plan_photo') return;
+    if (onChangeSubTab) {
+      onChangeSubTab('plans');
+    } else {
+      setInternalSubTab('plans');
+    }
+    setShowImporterModal(true);
+    clearBgScanIntent();
+  }, [bgScanIntent, clearBgScanIntent, onChangeSubTab]);
 
   // AI Plateau Mini-Audit state
   const [plateauAuditOpenExId, setPlateauAuditOpenExId] = useState<string | null>(null);
@@ -703,25 +759,34 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     }
 
     if (libraryMode === 'backup' && replaceTargetEx) {
+      let updatedTarget: WorkoutExercise | null = null;
       const nextDays = days.map((d, i) =>
         i === selectedDayIdx
           ? {
               ...d,
-              exercises: d.exercises.map((ex) =>
-                ex.id === replaceTargetEx.id
-                  ? addBackupExerciseToExercise(ex, {
-                      name: item.name,
-                      muscleGroup: item.muscleGroup,
-                      cue: item.cue,
-                    })
-                  : ex
-              ),
+              exercises: d.exercises.map((ex) => {
+                if (ex.id !== replaceTargetEx.id) return ex;
+                updatedTarget = addBackupExerciseToExercise(ex, {
+                  name: item.name,
+                  muscleGroup: item.muscleGroup,
+                  cue: item.cue,
+                });
+                return updatedTarget;
+              }),
             }
           : d
       );
       setDays(nextDays);
-      setLibraryOpen(false);
-      setReplaceTargetEx(null);
+      if (updatedTarget) {
+        setReplaceTargetEx(updatedTarget);
+        if (((updatedTarget as WorkoutExercise).backupExercises?.length || 0) >= MAX_BACKUP_EXERCISES) {
+          setLibraryOpen(false);
+          setReplaceTargetEx(null);
+        }
+      } else {
+        setLibraryOpen(false);
+        setReplaceTargetEx(null);
+      }
       await persistPlanImmediately(planName, planNotes, nextDays);
       return;
     }
@@ -783,7 +848,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
 
   const handleAdaptToday = async () => {
     if (!currentDay || currentDay.exercises.length === 0) {
-      setAdaptError('Dodaj przynajmniej jedno ćwiczenie do wybranego dnia przed uruchomieniem AI Coacha.');
+      setAdaptError('Dodaj przynajmniej jedno ćwiczenie do wybranego dnia przed uruchomieniem Trenera AI.');
       return;
     }
     setAdaptError(null);
@@ -897,6 +962,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     reps: number
   ): Promise<{ isNewPr: boolean }> => {
     const key = normalizeExerciseKey(ex.name);
+    const prevSessionSet = lastLoggedSetByExId[ex.id] || null;
     const result = await onLogExerciseSet({
       exerciseName: ex.name,
       weightKg,
@@ -906,9 +972,39 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
       ...prev,
       [ex.id]: (prev[ex.id] || 0) + 1,
     }));
+    setLastLoggedSetByExId((prev) => ({
+      ...prev,
+      [ex.id]: { weightKg, reps },
+    }));
     if (result.isNewPr) {
       triggerPrHaptic();
       setRecentPrKeys((prev) => ({ ...prev, [key]: true }));
+    }
+    if (onRestoreExerciseStat) {
+      const previousStatSnapshot = result.previousStat ?? null;
+      pushUndo(`Zapisano serię: ${formatWeightKg(weightKg)} kg × ${reps}`, async () => {
+        await onRestoreExerciseStat(key, previousStatSnapshot);
+        setSessionSetsDone((prev) => ({
+          ...prev,
+          [ex.id]: Math.max(0, (prev[ex.id] || 1) - 1),
+        }));
+        setLastLoggedSetByExId((prev) => {
+          const next = { ...prev };
+          if (prevSessionSet) {
+            next[ex.id] = prevSessionSet;
+          } else {
+            delete next[ex.id];
+          }
+          return next;
+        });
+        if (result.isNewPr) {
+          setRecentPrKeys((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+      });
     }
     return { isNewPr: result.isNewPr };
   };
@@ -1207,49 +1303,91 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Top Day-Type Toggle (Training / Rest Day) */}
-      <DayTypeToggle
-        dayType={todayDayType.dayType}
-        restDayCalorieAdjustment={restDayCalorieAdjustment}
-        trainingMacros={trainingMacros}
-        restMacros={restMacros}
-        queuedVariantName={currentDay?.name}
-        onChange={onSetDayType}
-      />
+  const handleStartScheduledFromCalendar = async (planId: string, dayIndex: number) => {
+    if (planId && planId !== activePlanId) {
+      await onSelectPlan(planId);
+    }
+    const targetPlan = workoutPlans.find((p) => p.id === planId) || workoutPlan;
+    const safeDayIdx =
+      targetPlan && targetPlan.days.length > 0
+        ? normalizeWorkoutIndex(dayIndex, targetPlan.days.length)
+        : 0;
+    setSelectedDayIdx(safeDayIdx);
+    await onSelectActiveDay(safeDayIdx);
+    setSubTab('plans');
+    setPlanActionNotice('Załadowano dzisiejszy zaplanowany trening z kalendarza.');
+  };
 
-      {/* Header & Top Quick Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
+  const handleRepeatPastWorkoutToday = (repeatDay: WorkoutDay) => {
+    setFreestyleInitialDay(repeatDay);
+    setFreestyleOpen(true);
+  };
+
+  const handleOpenFreestyleBlank = () => {
+    setFreestyleInitialDay(null);
+    setFreestyleOpen(true);
+  };
+
+  return (
+    <div className="space-y-6 min-w-0">
+      {/* Top Apple-Style Segmented Toggle: "Plany" | "Kalendarz" */}
+      <div
+        role="tablist"
+        aria-label="Widok zakładki Trening"
+        className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#121216] border border-white/10"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={currentSubTab === 'plans'}
+          onClick={() => setSubTab('plans')}
+          className={`min-h-[42px] px-3 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all ${
+            currentSubTab === 'plans'
+              ? 'bg-white/[0.12] text-white border border-white/15 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+          }`}
+        >
+          <Dumbbell className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Plany</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={currentSubTab === 'calendar'}
+          onClick={() => setSubTab('calendar')}
+          className={`min-h-[42px] px-3 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all ${
+            currentSubTab === 'calendar'
+              ? 'bg-white/[0.12] text-white border border-white/15 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+          }`}
+        >
+          <CalendarDays className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Kalendarz</span>
+        </button>
+      </div>
+
+      {/* Header & Single Crisp Quick Action */}
+      <div className="flex items-center justify-between gap-3 min-w-0">
+        <div className="space-y-0.5 min-w-0">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Trening i Plany
+            {currentSubTab === 'calendar' ? 'Kalendarz' : 'Trening'}
           </h1>
-          <p className="text-sm text-zinc-400">
-            Pełna kontrola nad Twoimi planami, kolejka sesji, Tryb Siłownia (HUD) i śledzenie rekordów PR.
+          <p className="text-xs sm:text-sm text-zinc-400">
+            {currentSubTab === 'calendar'
+              ? 'Grafik treningowy, historia sesji i automatyczna rotacja.'
+              : 'Dzisiejszy trening i Twoje plany w jednym miejscu.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleOpenLibraryBrowse}
-            className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap flex-1 sm:flex-initial"
-          >
-            <BookOpen className="w-4 h-4 text-zinc-300 shrink-0" />
-            <span>Baza ćwiczeń</span>
-          </button>
-          {workoutPlans.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setPlanLibraryOpen(true)}
-              className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors whitespace-nowrap flex-1 sm:flex-initial"
-            >
-              <LayoutGrid className="w-4 h-4 text-zinc-300 shrink-0" />
-              <span>Gotowe plany AI</span>
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={handleOpenFreestyleBlank}
+          className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-[#121216] hover:bg-white/[0.08] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] whitespace-nowrap shrink-0"
+        >
+          <Zap className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+          <span>Szybki trening</span>
+        </button>
       </div>
 
       {/* Plan Action Feedback Banner */}
@@ -1274,14 +1412,208 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         </div>
       )}
 
-      {/* Clean Start (0 saved plans) OR Full "Moje plany treningowe" List */}
-      {!workoutPlansLoaded ? (
-        <section className="glass-card rounded-3xl p-8 text-center">
-          <div className="inline-flex items-center gap-2.5 text-sm text-zinc-400">
-            <Loader2 className="w-4 h-4 animate-spin text-zinc-300" aria-hidden="true" />
-            <span>Wczytywanie Twoich planów treningowych...</span>
+      {currentSubTab === 'calendar' ? (
+        <TrainingCalendarView
+          todayKey={todayKey}
+          plans={workoutPlans}
+          calendarState={trainingCalendar}
+          exerciseStats={exerciseStats}
+          dailyDayTypesByDate={dailyDayTypesByDate || {}}
+          adaptations={adaptations || {}}
+          onSaveAutoSchedule={onSaveAutoSchedule}
+          onSetCalendarOverride={onSetCalendarOverride}
+          onStartScheduledWorkout={handleStartScheduledFromCalendar}
+          onRepeatPastWorkoutToday={handleRepeatPastWorkoutToday}
+        />
+      ) : (
+      <>
+
+      {/* 1. Core Essential: Today's Active Workout & Start Card */}
+      {workoutPlan && currentDay && (
+        <section
+          aria-label="Dzisiejszy trening"
+          className="glass-card rounded-3xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-[11px] font-semibold uppercase tracking-[0.14em] ${
+                    isRestDay ? 'text-[#22D3EE]' : 'text-[#FF5E3A]'
+                  }`}
+                >
+                  {isRestDay
+                    ? 'Dzień wolny · kolejka wstrzymana'
+                    : `${workoutPlan.name} · Dzień ${selectedDayIdx + 1}/${days.length}`}
+                </span>
+                {todayDayType.workoutCompleted && todayDayType.completedVariantName && (
+                  <span className="text-[11px] font-medium text-[#10B981]">
+                    · Ukończono dziś
+                  </span>
+                )}
+              </div>
+
+              <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug">
+                {currentDay.name}
+              </h2>
+
+              <p className="text-xs text-zinc-400">
+                {currentDay.focus} ·{' '}
+                <span className="font-mono tabular-nums text-zinc-300">
+                  {currentDay.exercises.length} ćw. · {dayVolume.totalSets} serii
+                </span>
+              </p>
+
+              {isRestDay ? (
+                <p className="text-xs text-[#67E8F9] pt-0.5 flex items-center gap-1.5">
+                  <PauseCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Ten trening czeka bez zmian na kolejny dzień treningowy.</span>
+                </p>
+              ) : (
+                days.length > 1 &&
+                upcomingDay && (
+                  <p className="text-xs text-zinc-400 pt-0.5">
+                    Następny:{' '}
+                    <span className="text-zinc-200 font-medium">{upcomingDay.name}</span>
+                  </p>
+                )
+              )}
+            </div>
+
+            <div className="flex flex-wrap sm:flex-col sm:items-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={currentDay.exercises.length === 0}
+                onClick={() => handleToggleHud(0)}
+                className="pf-primary-btn flex-1 sm:flex-initial min-h-[46px] px-5 py-2.5 rounded-2xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-45 whitespace-nowrap"
+              >
+                <Play className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
+                <span>Rozpocznij trening</span>
+              </button>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  disabled={isRestDay || completingWorkout}
+                  onClick={() => void handleFinishWorkout()}
+                  className="flex-1 sm:flex-initial min-h-[42px] px-3.5 py-1.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/10 text-xs font-semibold text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 whitespace-nowrap"
+                >
+                  {completingWorkout ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#10B981]" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" aria-hidden="true" />
+                  )}
+                  <span>{completingWorkout ? 'Zapisywanie...' : 'Zakończ'}</span>
+                </button>
+
+                {days.length > 1 && (
+                  <button
+                    type="button"
+                    aria-expanded={showManualPicker}
+                    onClick={() => setShowManualPicker((prev) => !prev)}
+                    className="flex-1 sm:flex-initial min-h-[42px] px-3.5 py-1.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/10 text-xs font-medium text-zinc-300 hover:text-white inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                  >
+                    <span>Wariant</span>
+                    {showManualPicker ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
+
+          {completionBanner && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-2xl bg-[#10B981]/12 border border-[#10B981]/35 px-4 py-3 text-xs text-[#6EE7B7] flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" aria-hidden="true" />
+                <span>{completionBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletionBanner(null)}
+                aria-label="Zamknij powiadomienie"
+                className="text-zinc-400 hover:text-white shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Collapsible Manual Variant Override Grid */}
+          {showManualPicker && (
+            <div className="pt-4 border-t border-white/[0.08] space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                  Wybierz wariant dnia
+                </p>
+                <span className="text-xs text-zinc-500 font-mono tabular-nums">
+                  {days.length} {days.length === 1 ? 'wariant' : days.length <= 4 ? 'warianty' : 'wariantów'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {days.map((day, idx) => {
+                  const active = idx === selectedDayIdx;
+                  const vol = calculateDayVolume(day);
+                  return (
+                    <button
+                      key={day.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handleSelectDay(idx)}
+                      className={`text-left rounded-2xl p-4 border transition-colors flex flex-col justify-between gap-2.5 min-h-[84px] ${
+                        active
+                          ? 'bg-[#18181D] border-[var(--pf-accent)]/60'
+                          : 'bg-white/[0.025] hover:bg-white/[0.05] border-white/[0.08]'
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-sm font-bold leading-snug ${active ? 'text-white' : 'text-zinc-200'}`}>
+                            {day.name}
+                          </span>
+                          {active && <span className="w-2 h-2 rounded-full bg-[var(--pf-accent)] shrink-0" />}
+                        </div>
+                        <p className="text-xs text-zinc-400 line-clamp-2">{day.focus}</p>
+                      </div>
+                      <p className="font-mono tabular-nums text-[11px] text-zinc-400">
+                        <span className={active ? 'text-[#FF5E3A] font-semibold' : 'text-zinc-300'}>
+                          {day.exercises.length} ćw.
+                        </span>{' '}
+                        · {vol.totalSets} serii
+                      </p>
+                    </button>
+                  );
+                })}
+
+                {days.length < 14 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAddVariantDay()}
+                    className="rounded-2xl p-4 border border-dashed border-white/[0.18] hover:border-[#22D3EE]/55 bg-black/30 hover:bg-[#22D3EE]/[0.06] text-left flex flex-col items-center justify-center gap-2 min-h-[84px] transition-all group"
+                  >
+                    <Plus className="w-4 h-4 text-[#22D3EE]" aria-hidden="true" />
+                    <span className="text-xs font-semibold text-zinc-300 group-hover:text-white">
+                      Nowy wariant
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </section>
+      )}
+
+      {/* 2. Core Essential: Clean Start (0 saved plans) OR "Moje plany treningowe" List */}
+      {!workoutPlansLoaded ? (
+        <PlanListSkeleton />
       ) : workoutPlans.length === 0 ? (
         <section
           aria-label="Brak zapisanych planów treningowych"
@@ -1327,11 +1659,22 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
               <span>Wybierz gotowy plan AI</span>
             </button>
           </div>
+
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={handleOpenFreestyleBlank}
+              className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-amber-500/14 hover:bg-amber-500/22 border border-amber-500/35 text-xs sm:text-sm font-semibold text-amber-200 inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <Zap className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+              <span>Szybki trening bez planu</span>
+            </button>
+          </div>
         </section>
       ) : (
         <section
           aria-label="Moje plany treningowe"
-          className="glass-card rounded-3xl p-4 sm:p-5 space-y-4"
+          className="glass-card rounded-3xl p-5 sm:p-6 space-y-4"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1346,35 +1689,19 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleOpenCreateBlankPlan}
                 className="pf-primary-btn min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Stwórz własny</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowImporterModal(true)}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
-                <span>Importuj (AI)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPlanLibraryOpen(true)}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
-                <span>Biblioteka AI</span>
+                <span>Nowy plan</span>
               </button>
             </div>
           </div>
 
-          <div className="divide-y divide-white/[0.06] rounded-2xl bg-[#0B0B0E]/75 border border-white/[0.07] overflow-hidden">
+          <div className="divide-y divide-white/[0.07] rounded-2xl bg-[#0E0E12] border border-white/[0.08] overflow-hidden">
             {workoutPlans.map((plan) => {
               const isActive = plan.id === activePlanId;
               const summary = summarizeWorkoutPlan(plan);
@@ -1475,437 +1802,16 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         </section>
       )}
 
-      {/* Collapsible SVG Muscle Recovery Map ("Mapa Regeneracji") */}
-      <MuscleRecoveryMapCard
-        exerciseStats={exerciseStats}
-        workoutPlan={workoutPlan}
-        customExercises={customExercises}
-        latestSleep={latestSleep}
-        dailyDayTypesByDate={dailyDayTypesByDate}
-        adaptations={adaptations}
-      />
-
-      {/* Active Workout Experience (only rendered when user has an active plan) */}
-      {workoutPlan && (
-        <>
-
-      {/* AI Systemic Fatigue & 7-Day Deload Mode Banner */}
-      <DeloadBanner
-        todayKey={todayKey}
-        deloadMode={deloadMode}
-        fatigueReport={fatigueReport}
-        onActivateDeload={onActivateDeload}
-        onDeactivateDeload={onDeactivateDeload}
-      />
-
-      {/* Autopilot AI Daily Workout Readiness Banner */}
-      {autopilotEnabled &&
-        autopilotReadiness?.needsAdjustment &&
-        !dismissedAutopilotBanner &&
-        todayAdaptation?.status !== 'accepted' &&
-        todayAdaptation?.status !== 'completed' &&
-        onApplyAutopilotWorkoutAdjustment && (
-          <section
-            aria-label="Autopilot AI — sugestia lżejszego treningu"
-            className="glass-card rounded-3xl p-4 sm:p-5 border border-[#F59E0B]/30 space-y-3"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#FBBF24] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>Autopilot AI · Gotowość treningowa</span>
-                </p>
-                <h2 className="text-sm sm:text-base font-bold text-white">
-                  {autopilotReadiness.headlinePl}
-                </h2>
-                <p className="text-xs text-zinc-300 leading-relaxed">
-                  {autopilotReadiness.reasonPl}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={applyingAutopilotAdj}
-                  onClick={async () => {
-                    if (applyingAutopilotAdj) return;
-                    setApplyingAutopilotAdj(true);
-                    try {
-                      await onApplyAutopilotWorkoutAdjustment();
-                    } finally {
-                      setApplyingAutopilotAdj(false);
-                    }
-                  }}
-                  className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 border border-[#F59E0B]/50 text-xs font-semibold text-[#FEF3C7] inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] disabled:opacity-60 whitespace-nowrap"
-                >
-                  {applyingAutopilotAdj ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  <span>Zastosuj korektę treningu</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDismissedAutopilotBanner(true)}
-                  className="min-h-[42px] px-3 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-300 transition-colors whitespace-nowrap"
-                >
-                  Zostaw standardowy
-                </button>
-              </div>
-            </div>
-          </section>
-        )}
-
-      {/* Dynamic Rotation Queue Card */}
-      <section
-        aria-label="Dynamiczna kolejka treningowa"
-        className="glass-card rounded-3xl p-5 space-y-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`text-[11px] font-semibold uppercase tracking-[0.14em] ${
-                  isRestDay ? 'text-[#22D3EE]' : 'text-[#FF5E3A]'
-                }`}
-              >
-                {isRestDay
-                  ? 'Kolejka treningowa wstrzymana'
-                  : `Kolejka treningowa · Dzień ${selectedDayIdx + 1} z ${days.length}`}
-              </span>
-              {todayDayType.workoutCompleted && todayDayType.completedVariantName && (
-                <span className="text-[11px] font-medium text-[#10B981]">
-                  · Dziś ukończono: {todayDayType.completedVariantName}
-                </span>
-              )}
-            </div>
-
-            <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug">
-              {currentDay ? currentDay.name : 'Brak wariantu'}
-            </h2>
-
-            {currentDay && (
-              <p className="text-xs text-zinc-400">
-                {currentDay.focus} ·{' '}
-                <span className="font-mono tabular-nums text-zinc-300">
-                  {currentDay.exercises.length} ćw. · {dayVolume.totalSets} serii
-                </span>
-              </p>
-            )}
-
-            {isRestDay ? (
-              <div className="mt-2 rounded-2xl bg-[#22D3EE]/10 border border-[#22D3EE]/30 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#A5F3FC]">
-                <PauseCircle className="w-4 h-4 text-[#22D3EE] shrink-0 mt-0.5" aria-hidden="true" />
-                <span>
-                  Dzień Nietreningowy: rotacja jest wstrzymana, więc ten sam trening czeka na Twój kolejny Dzień Treningowy.
-                </span>
-              </div>
-            ) : (
-              days.length > 1 &&
-              upcomingDay && (
-                <p className="text-xs text-zinc-400 pt-0.5">
-                  Następny po ukończeniu:{' '}
-                  <span className="text-zinc-200 font-medium">{upcomingDay.name}</span>
-                </p>
-              )
-            )}
-          </div>
-
-          <div className="flex flex-col sm:items-end gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={isRestDay || completingWorkout || !currentDay}
-              onClick={() => void handleFinishWorkout()}
-              className="min-h-[48px] px-5 py-2.5 rounded-2xl bg-[#10B981]/15 hover:bg-[#10B981]/24 border border-[#10B981]/40 text-sm font-semibold text-[#34D399] flex items-center justify-center gap-2 transition-colors active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              {completingWorkout ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  <span>Zapisywanie...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  <span>Zakończ trening</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              aria-expanded={showManualPicker}
-              onClick={() => setShowManualPicker((prev) => !prev)}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.09] text-xs font-medium text-zinc-300 hover:text-white flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <span>Zmień wariant ręcznie</span>
-              {showManualPicker ? (
-                <ChevronUp className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {completionBanner && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-2xl bg-[#10B981]/12 border border-[#10B981]/35 px-4 py-3 text-xs text-[#6EE7B7] flex items-center justify-between gap-3"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" aria-hidden="true" />
-              <span>{completionBanner}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCompletionBanner(null)}
-              aria-label="Zamknij powiadomienie"
-              className="text-zinc-400 hover:text-white shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Collapsible Manual Variant Override Grid */}
-        {showManualPicker && (
-          <div className="pt-4 border-t border-white/[0.08] space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-400">
-                Ręczny wybór wariantu w kolejce
-              </p>
-              <span className="text-xs text-zinc-500 font-mono tabular-nums">
-                {days.length} {days.length === 1 ? 'wariant' : days.length <= 4 ? 'warianty' : 'wariantów'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {days.map((day, idx) => {
-                const active = idx === selectedDayIdx;
-                const vol = calculateDayVolume(day);
-                return (
-                  <button
-                    key={day.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleSelectDay(idx)}
-                    className={`text-left rounded-2xl p-4 border transition-colors flex flex-col justify-between gap-2.5 min-h-[92px] ${
-                      active
-                        ? 'bg-[#18181D] border-[var(--pf-accent)]/60'
-                        : 'bg-white/[0.025] hover:bg-white/[0.05] border-white/[0.08]'
-                    }`}
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`text-sm font-bold leading-snug ${
-                            active ? 'text-white' : 'text-zinc-200'
-                          }`}
-                        >
-                          {day.name}
-                        </span>
-                        {active && (
-                          <span className="w-2 h-2 rounded-full bg-[var(--pf-accent)] shrink-0" />
-                        )}
-                      </div>
-                      <p className="text-xs text-zinc-400 line-clamp-2">{day.focus}</p>
-                    </div>
-
-                    <p className="font-mono tabular-nums text-[11px] text-zinc-400">
-                      <span className={active ? 'text-[#FF5E3A] font-semibold' : 'text-zinc-300'}>
-                        {day.exercises.length} ćw.
-                      </span>{' '}
-                      · {vol.totalSets} serii
-                    </p>
-                  </button>
-                );
-              })}
-
-              {days.length < 14 && (
-                <button
-                  type="button"
-                  onClick={() => void handleAddVariantDay()}
-                  className="rounded-2xl p-4 border border-dashed border-white/[0.18] hover:border-[#22D3EE]/55 bg-black/30 hover:bg-[#22D3EE]/[0.06] text-left flex flex-col items-center justify-center gap-2 min-h-[92px] transition-all group"
-                >
-                  <div className="w-8 h-8 rounded-xl bg-white/[0.06] group-hover:bg-[#22D3EE]/15 flex items-center justify-center transition-colors">
-                    <Plus className="w-4 h-4 text-[#22D3EE]" aria-hidden="true" />
-                  </div>
-                  <span className="text-xs font-semibold text-zinc-300 group-hover:text-white">
-                    + Nowy wariant dnia
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* AI Coach Adaptation Banner / Card */}
-      <section
-        aria-label="AI Coach — dopasowanie dzisiejszego treningu"
-        className="glass-card rounded-3xl p-5 space-y-4"
-      >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <h2 className="text-lg font-bold text-white">AI Coach na dziś</h2>
-              {currentDay && (
-                <span className="text-xs font-medium text-[#FF5E3A]">· {currentDay.name}</span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-400">
-              <span className="font-mono tabular-nums">
-                Dieta:{' '}
-                <span className="text-[#FF5E3A] font-medium">
-                  {nutritionSummary.eatenKcal}/{nutritionSummary.goalKcal} kcal
-                </span>{' '}
-                (<span className="text-[#A855F7]">B {nutritionSummary.eatenProtein}g</span>,{' '}
-                <span className="text-[#06B6D4]">W {nutritionSummary.eatenCarbs}g</span>)
-              </span>
-              <span aria-hidden="true" className="text-zinc-600">·</span>
-              <span className="font-mono tabular-nums inline-flex items-center gap-1">
-                <Footprints className="w-3.5 h-3.5 text-[#22D3EE]" aria-hidden="true" />
-                <span className="text-[#84CC16] font-medium">
-                  {formatPolishNumber(todaySteps)}
-                </span>{' '}
-                / {formatPolishNumber(dailyStepsGoal)} kroków
-              </span>
-              <span aria-hidden="true" className="text-zinc-600">·</span>
-              <span className="font-mono tabular-nums">
-                Sen:{' '}
-                {latestSleep ? (
-                  <span className="text-[#10B981] font-medium">
-                    {latestSleep.durationHours}h · Regeneracja {latestSleep.recoveryScore}/10
-                  </span>
-                ) : (
-                  'brak wpisu'
-                )}
-              </span>
-            </div>
-            {latestSleep?.trainingRecommendation && (
-              <p className="text-xs text-zinc-300">
-                Zalecenie z modułu snu: {latestSleep.trainingRecommendation}
-              </p>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={adapting || todayAdaptation?.status === 'completed'}
-            onClick={handleAdaptToday}
-            className="pf-primary-btn min-h-[48px] px-5 py-2.5 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {adapting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>AI dopasowuje trening...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-4 h-4" />
-                <span>Dopasuj trening na dziś przez AI</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {adaptError && (
-          <div role="alert" className="rounded-2xl bg-[#FF5E3A]/10 border border-[#FF5E3A]/30 px-4 py-3 text-xs text-[#FF8C73]">
-            {adaptError}
-          </div>
-        )}
-
-        {/* Rendered Today's Adapted Workout */}
-        {todayAdaptation && (
-          <div className="pt-4 border-t border-white/[0.08] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <span className="text-sm font-bold text-[#FF5E3A]">
-                  {INTENSITY_LABELS[todayAdaptation.intensityLevel]}
-                </span>
-                <span aria-hidden="true" className="text-zinc-600">·</span>
-                <span className="text-sm font-medium text-white">
-                  {todayAdaptation.baseDayName}
-                </span>
-              </div>
-              <span className="text-xs font-medium text-zinc-400">
-                {todayAdaptation.status === 'completed'
-                  ? 'Trening ukończony'
-                  : todayAdaptation.status === 'accepted'
-                    ? 'Zaakceptowany na dziś'
-                    : 'Nowa propozycja AI'}
-              </span>
-            </div>
-
-            <p className="text-sm text-zinc-200 leading-relaxed">{todayAdaptation.rationale}</p>
-
-            {(todayAdaptation.nutritionContext || todayAdaptation.sleepContext) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                {todayAdaptation.nutritionContext && (
-                  <div className="rounded-2xl bg-black/35 border border-white/[0.07] p-3.5">
-                    <p className="font-medium text-[#F59E0B] mb-1">Wpływ diety i ruchu</p>
-                    <p className="text-zinc-300 leading-relaxed">{todayAdaptation.nutritionContext}</p>
-                  </div>
-                )}
-                {todayAdaptation.sleepContext && (
-                  <div className="rounded-2xl bg-black/35 border border-white/[0.07] p-3.5">
-                    <p className="font-medium text-[#10B981] mb-1">Wpływ snu i regeneracji</p>
-                    <p className="text-zinc-300 leading-relaxed">{todayAdaptation.sleepContext}</p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="divide-y divide-white/[0.06] rounded-2xl bg-black/35 border border-white/[0.07] px-4">
-              {todayAdaptation.adaptedExercises.map((ex, idx) => (
-                <div key={`${ex.name}_${idx}`} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-white">{ex.name}</p>
-                    <p className="text-xs text-[#06B6D4] mt-0.5">{ex.adjustmentNote}</p>
-                  </div>
-                  <div className="font-mono tabular-nums text-xs text-zinc-200 flex items-center gap-3 shrink-0">
-                    <span>
-                      {ex.sets} × {ex.reps}
-                    </span>
-                    <span className="text-zinc-600">·</span>
-                    <span className="text-[#A855F7]">{ex.weightKg} kg</span>
-                    <span className="text-zinc-600">·</span>
-                    <span className="text-zinc-400">{ex.restSec}s</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {todayAdaptation.status !== 'completed' && (
-              <div className="flex flex-wrap items-center gap-2.5">
-                {todayAdaptation.status === 'proposed' && (
-                  <button
-                    type="button"
-                    onClick={() => onUpdateAdaptationStatus('accepted')}
-                    className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.08] text-xs sm:text-sm font-medium text-white flex items-center gap-2 transition-colors"
-                  >
-                    <Check className="w-4 h-4 text-[#06B6D4]" />
-                    <span>Zaakceptuj na dziś</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onUpdateAdaptationStatus('completed')}
-                  className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[#10B981]/35 text-xs sm:text-sm font-medium text-[#34D399] flex items-center gap-2 transition-colors"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Oznacz trening jako ukończony</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* Editable Active Day & Plan Details */}
-      <section className="glass-card rounded-3xl p-5 space-y-5">
+      {/* Progressive Disclosure 1: Exercises & Inline Day Editor (for active plan) */}
+      {workoutPlan && currentDay && (
+        <CollapsibleSection
+          title="Ćwiczenia i logowanie serii"
+          subtitle={`${currentDay.name} · ${currentDay.exercises.length} ćw. · ${dayVolume.totalSets} serii`}
+          icon={<Dumbbell className="w-4 h-4" />}
+          contentClassName="space-y-5 pt-3"
+        >
+          {/* Editable Active Day & Plan Details */}
+          <div className="space-y-5">
         {/* Top Active Workout HUD Switch Bar */}
         {currentDay && (
           <div className="rounded-2xl bg-[#111115] border border-white/[0.08] px-4 py-3.5 flex items-center justify-between gap-3">
@@ -1915,10 +1821,10 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-bold text-white leading-snug">
-                  Tryb Siłownia (HUD)
+                  Tryb Siłownia
                 </p>
-                <p className="text-xs text-zinc-400 truncate">
-                  Obsługa jedną ręką · 1 ćwiczenie + automatyczny stoper przerw
+                <p className="text-xs text-zinc-400">
+                  1 ćwiczenie na ekranie · stoper przerw
                 </p>
               </div>
             </div>
@@ -1927,7 +1833,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
               type="button"
               role="switch"
               aria-checked={hudMode}
-              aria-label="Tryb Siłownia (HUD)"
+              aria-label="Tryb Siłownia"
               disabled={currentDay.exercises.length === 0}
               onClick={() => handleToggleHud(0)}
               className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition-colors disabled:opacity-40 ${
@@ -2087,6 +1993,11 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                 const hasSuggestionErr = suggestionErrorKey === exKey && Boolean(suggestionErrorMsg);
                 const draft = getInlineDraft(ex);
                 const setsDoneCount = sessionSetsDone[ex.id] || 0;
+                const lastSessionHint = resolveLastSessionSetHint(stat, todayKey);
+                const copyPrevTarget = resolveCopyPreviousSetTarget(
+                  lastLoggedSetByExId[ex.id],
+                  stat
+                );
                 const activeSwap = sessionSwaps[ex.id];
                 const swapCacheKey = `${ex.id}::${exKey}`;
                 const isAiSwapOpen = aiSwapOpenExId === ex.id;
@@ -2125,27 +2036,26 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                 onClick={() => handleCycleBackupSwap(ex)}
                                 title={
                                   activeSwap?.source === 'backup'
-                                    ? `Przełącz ćwiczenie zapasowe (${(activeSwap.backupIndex ?? 0) + 1}/${activeSwap.backupTotal ?? backups.length})`
-                                    : `Szybka zamiana 1-tap na zapasowe: ${backups[0].name}`
+                                    ? `Przełącz zastępstwo (${(activeSwap.backupIndex ?? 0) + 1}/${activeSwap.backupTotal ?? backups.length})`
+                                    : `Zamień na zastępstwo: ${backups[0].name}`
                                 }
                                 aria-label={
                                   activeSwap?.source === 'backup'
-                                    ? `Przełącz kolejne ćwiczenie zapasowe dla ${plannedEx.name}`
-                                    : `Szybka zamiana 1-tap na ćwiczenie zapasowe dla ${plannedEx.name}`
+                                    ? `Przełącz kolejne zastępstwo dla ${plannedEx.name}`
+                                    : `Zamień 1 kliknięciem na zastępstwo dla ${plannedEx.name}`
                                 }
-                                className={`min-h-[28px] px-2 rounded-lg border inline-flex items-center gap-1 text-[11px] font-bold transition-all active:scale-95 shrink-0 ${
+                                className={`min-h-[30px] px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-[11px] font-semibold transition-all active:scale-95 shrink-0 ${
                                   activeSwap?.source === 'backup'
-                                    ? 'bg-[#84CC16]/20 border-[#84CC16]/60 text-[#BEF264]'
-                                    : 'bg-[#84CC16]/10 hover:bg-[#84CC16]/20 border-[#84CC16]/35 text-[#A3E635]'
+                                    ? 'bg-emerald-500/20 border-emerald-500/55 text-emerald-200'
+                                    : 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/35 text-emerald-300'
                                 }`}
                               >
                                 <Repeat2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                {activeSwap?.source === 'backup' && (
-                                  <span className="font-mono tabular-nums text-[10px]">
-                                    {(activeSwap.backupIndex ?? 0) + 1}/
-                                    {activeSwap.backupTotal ?? backups.length}
-                                  </span>
-                                )}
+                                <span>
+                                  {activeSwap?.source === 'backup'
+                                    ? `Zastępstwo ${(activeSwap.backupIndex ?? 0) + 1}/${activeSwap.backupTotal ?? backups.length}`
+                                    : 'Zamień'}
+                                </span>
                               </button>
                             )}
                             <label className="inline-flex items-center gap-1 text-[11px] font-medium">
@@ -2170,8 +2080,8 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                 ))}
                               </select>
                               {classification.subTag && (
-                                <span className="text-[11px] text-zinc-400 whitespace-nowrap">
-                                  · {classification.subTag}
+                                <span className="text-[11px] text-zinc-300 whitespace-nowrap">
+                                  • {classification.subTag}
                                 </span>
                               )}
                             </label>
@@ -2419,6 +2329,41 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
 
                     {/* Compact Quick Set Logger Row */}
                     <div className="pt-2.5 border-t border-white/[0.06] sm:pl-8 space-y-2.5">
+                      {(lastSessionHint || copyPrevTarget) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          {lastSessionHint ? (
+                            <span className="font-mono tabular-nums text-zinc-500">
+                              {lastSessionHint.isFromToday ? 'Poprz. seria:' : 'Poprz. sesja:'}{' '}
+                              <span className="text-zinc-400">
+                                {formatWeightKg(lastSessionHint.weightKg)} kg × {lastSessionHint.reps}
+                              </span>
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+
+                          {copyPrevTarget && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(8);
+                                setInlineDrafts((prev) => ({
+                                  ...prev,
+                                  [ex.id]: {
+                                    weight: formatWeightKg(copyPrevTarget.weightKg),
+                                    reps: String(copyPrevTarget.reps),
+                                  },
+                                }));
+                              }}
+                              className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-[11px] font-medium text-zinc-300 hover:text-white inline-flex items-center gap-1.5 transition-colors active:scale-[0.98] whitespace-nowrap"
+                            >
+                              <Copy className="w-3 h-3 text-zinc-400 shrink-0" aria-hidden="true" />
+                              <span>Kopiuj z poprzedniej serii</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
                           <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.09] rounded-xl px-2 sm:px-2.5 min-h-[38px]">
@@ -2429,6 +2374,11 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                               min={0}
                               max={500}
                               aria-label={`Zapisz ciężar kg dla ${ex.name}`}
+                              placeholder={
+                                lastSessionHint
+                                  ? formatWeightKg(lastSessionHint.weightKg)
+                                  : undefined
+                              }
                               value={draft.weight}
                               onChange={(e) =>
                                 setInlineDrafts((prev) => ({
@@ -2436,7 +2386,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                   [ex.id]: { ...draft, weight: e.target.value },
                                 }))
                               }
-                              className="w-11 sm:w-14 bg-transparent font-mono tabular-nums text-xs font-semibold text-white text-center focus:outline-none"
+                              className="w-11 sm:w-14 bg-transparent font-mono tabular-nums text-xs font-semibold text-white placeholder:text-zinc-600 text-center focus:outline-none"
                             />
                             <span className="text-[11px] text-zinc-400">kg</span>
                           </div>
@@ -2465,6 +2415,9 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                               min={1}
                               max={200}
                               aria-label={`Zapisz powtórzenia dla ${ex.name}`}
+                              placeholder={
+                                lastSessionHint ? String(lastSessionHint.reps) : undefined
+                              }
                               value={draft.reps}
                               onChange={(e) =>
                                 setInlineDrafts((prev) => ({
@@ -2472,7 +2425,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                   [ex.id]: { ...draft, reps: e.target.value },
                                 }))
                               }
-                              className="w-9 sm:w-11 bg-transparent font-mono tabular-nums text-xs font-semibold text-white text-center focus:outline-none"
+                              className="w-9 sm:w-11 bg-transparent font-mono tabular-nums text-xs font-semibold text-white placeholder:text-zinc-600 text-center focus:outline-none"
                             />
                             <span className="text-[11px] text-zinc-400">powt.</span>
                           </div>
@@ -2504,11 +2457,11 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleHud(idx)}
-                            aria-label={`Otwórz HUD od ${ex.name}`}
-                            className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.08] text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                            aria-label={`Otwórz Tryb Siłownia od ${ex.name}`}
+                            className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/10 text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                           >
                             <Dumbbell className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
-                            <span>HUD</span>
+                            <span>Siłownia</span>
                           </button>
                         </div>
                       </div>
@@ -2665,17 +2618,17 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                           </div>
                         </div>
 
-                        {/* Backup Exercises ("Ćwiczenia zapasowe", 0-2) */}
-                        <div className="rounded-2xl bg-black/45 border border-[#84CC16]/25 p-3 space-y-2.5">
+                        {/* Backup Exercises ("Zastępstwa", 1-3) */}
+                        <div className="rounded-2xl bg-[#09090B] border border-emerald-500/25 p-3 space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <Repeat2 className="w-3.5 h-3.5 text-[#84CC16]" aria-hidden="true" />
+                              <Repeat2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
                               <span className="text-xs font-semibold text-white">
-                                Ćwiczenia zapasowe ({backups.length}/{MAX_BACKUP_EXERCISES})
+                                Zastępstwa ({backups.length}/{MAX_BACKUP_EXERCISES})
                               </span>
                             </div>
                             <span className="text-[11px] text-zinc-400">
-                              Szybka zamiana 1-tap podczas treningu i w HUD
+                              Zamiana 1 kliknięciem w treningu i HUD
                             </span>
                           </div>
 
@@ -2791,19 +2744,309 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
             </div>
           </div>
         )}
-      </section>
-        </>
+          </div>
+        </CollapsibleSection>
       )}
+
+      {/* Progressive Disclosure 2: Secondary & Advanced Workout Tools */}
+      <CollapsibleSection
+        title="Więcej opcji"
+        subtitle="Trener AI, Mapa Regeneracji, Deload, Baza ćwiczeń i Import AI"
+        badge={
+          isDeloadModeActive(deloadMode, todayKey)
+            ? 'Deload'
+            : fatigueReport.shouldSuggestDeload || autopilotReadiness?.needsAdjustment
+              ? 'Sugestia AI'
+              : undefined
+        }
+        icon={<SlidersHorizontal className="w-4 h-4" />}
+        contentClassName="space-y-5 pt-3"
+      >
+        {/* Quick Tool Buttons */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={handleOpenLibraryBrowse}
+            className="min-h-[46px] px-3.5 py-2 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors"
+          >
+            <BookOpen className="w-4 h-4 text-zinc-300 shrink-0" />
+            <span>Baza ćwiczeń</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowImporterModal(true)}
+            className="min-h-[46px] px-3.5 py-2 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors"
+          >
+            <Upload className="w-4 h-4 text-zinc-300 shrink-0" />
+            <span>Importuj plan (AI)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPlanLibraryOpen(true)}
+            className="min-h-[46px] px-3.5 py-2 rounded-2xl bg-[#0E0E12] hover:bg-white/[0.07] border border-white/10 text-xs sm:text-sm font-medium text-zinc-100 flex items-center justify-center gap-2 transition-colors"
+          >
+            <LayoutGrid className="w-4 h-4 text-zinc-300 shrink-0" />
+            <span>Gotowe plany AI</span>
+          </button>
+        </div>
+
+        {/* Day Type Toggle (Training / Rest Day) */}
+        <DayTypeToggle
+          dayType={todayDayType.dayType}
+          restDayCalorieAdjustment={restDayCalorieAdjustment}
+          trainingMacros={trainingMacros}
+          restMacros={restMacros}
+          queuedVariantName={currentDay?.name}
+          onChange={onSetDayType}
+        />
+
+        {/* Deload & Systemic Fatigue Banner */}
+        {workoutPlan && (
+          <DeloadBanner
+            todayKey={todayKey}
+            deloadMode={deloadMode}
+            fatigueReport={fatigueReport}
+            onActivateDeload={onActivateDeload}
+            onDeactivateDeload={onDeactivateDeload}
+          />
+        )}
+
+        {/* Autopilot AI Readiness Suggestion */}
+        {workoutPlan &&
+          autopilotEnabled &&
+          autopilotReadiness?.needsAdjustment &&
+          !dismissedAutopilotBanner &&
+          todayAdaptation?.status !== 'accepted' &&
+          todayAdaptation?.status !== 'completed' &&
+          onApplyAutopilotWorkoutAdjustment && (
+            <section
+              aria-label="Autopilot AI — sugestia lżejszego treningu"
+              className="rounded-3xl bg-[#111116] p-4 sm:p-5 border border-[#F59E0B]/30 space-y-3"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#FBBF24] flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>Autopilot AI · Gotowość treningowa</span>
+                  </p>
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    {autopilotReadiness.headlinePl}
+                  </h3>
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    {autopilotReadiness.reasonPl}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={applyingAutopilotAdj}
+                    onClick={async () => {
+                      if (applyingAutopilotAdj) return;
+                      setApplyingAutopilotAdj(true);
+                      try {
+                        await onApplyAutopilotWorkoutAdjustment();
+                      } finally {
+                        setApplyingAutopilotAdj(false);
+                      }
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 border border-[#F59E0B]/50 text-xs font-semibold text-[#FEF3C7] inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {applyingAutopilotAdj ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>Zastosuj korektę</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAutopilotBanner(true)}
+                    className="min-h-[42px] px-3 py-2 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-300 transition-colors whitespace-nowrap"
+                  >
+                    Zostaw standardowy
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+        {/* AI Coach Daily Workout Adaptation */}
+        {workoutPlan && currentDay && (
+          <section
+            aria-label="Trener AI — dopasowanie dzisiejszego treningu"
+            className="rounded-3xl bg-black/35 border border-white/[0.08] p-5 space-y-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h3 className="text-base font-bold text-white">Trener AI na dziś</h3>
+                  <span className="text-xs font-medium text-[#FF5E3A]">· {currentDay.name}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-400">
+                  <span className="font-mono tabular-nums">
+                    Dieta:{' '}
+                    <span className="text-[#FF5E3A] font-medium">
+                      {nutritionSummary.eatenKcal}/{nutritionSummary.goalKcal} kcal
+                    </span>
+                  </span>
+                  <span aria-hidden="true" className="text-zinc-600">·</span>
+                  <span className="font-mono tabular-nums inline-flex items-center gap-1">
+                    <Footprints className="w-3.5 h-3.5 text-[#22D3EE]" aria-hidden="true" />
+                    <span className="text-[#84CC16] font-medium">
+                      {formatPolishNumber(todaySteps)}
+                    </span>{' '}
+                    kroków
+                  </span>
+                  <span aria-hidden="true" className="text-zinc-600">·</span>
+                  <span className="font-mono tabular-nums">
+                    Sen:{' '}
+                    {latestSleep ? (
+                      <span className="text-[#10B981] font-medium">
+                        {latestSleep.durationHours}h ({latestSleep.recoveryScore}/10)
+                      </span>
+                    ) : (
+                      'brak wpisu'
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={adapting || todayAdaptation?.status === 'completed'}
+                onClick={handleAdaptToday}
+                className="pf-primary-btn min-h-[44px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {adapting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Dopasowuję...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>Dopasuj trening przez AI</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {adaptError && (
+              <div role="alert" className="rounded-2xl bg-[#FF5E3A]/10 border border-[#FF5E3A]/30 px-4 py-3 text-xs text-[#FF8C73]">
+                {adaptError}
+              </div>
+            )}
+
+            {todayAdaptation && (
+              <div className="pt-4 border-t border-white/[0.08] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <span className="text-sm font-bold text-[#FF5E3A]">
+                      {INTENSITY_LABELS[todayAdaptation.intensityLevel]}
+                    </span>
+                    <span aria-hidden="true" className="text-zinc-600">·</span>
+                    <span className="text-sm font-medium text-white">
+                      {todayAdaptation.baseDayName}
+                    </span>
+                  </div>
+                  <span className="text-xs font-medium text-zinc-400">
+                    {todayAdaptation.status === 'completed'
+                      ? 'Ukończony'
+                      : todayAdaptation.status === 'accepted'
+                        ? 'Zaakceptowany'
+                        : 'Propozycja AI'}
+                  </span>
+                </div>
+
+                <p className="text-sm text-zinc-200 leading-relaxed">{todayAdaptation.rationale}</p>
+
+                <div className="divide-y divide-white/[0.06] rounded-2xl bg-black/35 border border-white/[0.07] px-4">
+                  {todayAdaptation.adaptedExercises.map((ex, idx) => (
+                    <div key={`${ex.name}_${idx}`} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white">{ex.name}</p>
+                        <p className="text-xs text-[#06B6D4] mt-0.5">{ex.adjustmentNote}</p>
+                      </div>
+                      <div className="font-mono tabular-nums text-xs text-zinc-200 flex items-center gap-3 shrink-0">
+                        <span>{ex.sets} × {ex.reps}</span>
+                        <span className="text-zinc-600">·</span>
+                        <span className="text-[#A855F7]">{ex.weightKg} kg</span>
+                        <span className="text-zinc-600">·</span>
+                        <span className="text-zinc-400">{ex.restSec}s</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {todayAdaptation.status !== 'completed' && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {todayAdaptation.status === 'proposed' && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAdaptationStatus('accepted')}
+                        className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.08] text-xs font-medium text-white flex items-center gap-2 transition-colors"
+                      >
+                        <Check className="w-4 h-4 text-[#06B6D4]" />
+                        <span>Zaakceptuj na dziś</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onUpdateAdaptationStatus('completed')}
+                      className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[#10B981]/35 text-xs font-medium text-[#34D399] flex items-center gap-2 transition-colors"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Oznacz jako ukończony</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Muscle Recovery Map */}
+        <MuscleRecoveryMapCard
+          exerciseStats={exerciseStats}
+          workoutPlan={workoutPlan}
+          customExercises={customExercises}
+          latestSleep={latestSleep}
+          dailyDayTypesByDate={dailyDayTypesByDate}
+          adaptations={adaptations}
+        />
+      </CollapsibleSection>
+      </>
+      )}
+
+      {/* Quick Freestyle Workout Modal (or Repeat Past Workout) */}
+      <FreestyleWorkoutModal
+        open={freestyleOpen}
+        initialDay={freestyleInitialDay}
+        exerciseStats={exerciseStats}
+        customExercises={customExercises}
+        onClose={() => {
+          setFreestyleOpen(false);
+          setFreestyleInitialDay(null);
+        }}
+        onLogExerciseSet={onLogExerciseSet}
+        onMarkFreestyleCompleted={onMarkFreestyleCompleted}
+        onSaveAsNewPlan={onCreatePlan}
+        onAddCustomExercise={onAddCustomExercise}
+        onDeleteCustomExercise={onDeleteCustomExercise}
+      />
 
       {/* Gym HUD Mode Overlay (One-Handed iPhone View) */}
       {effectiveCurrentDay && (
         <GymHudMode
           open={hudMode}
+          todayKey={todayKey}
           day={effectiveCurrentDay}
           initialExerciseIndex={hudStartIndex}
           exerciseStats={exerciseStats}
           exerciseNotes={exerciseNotes}
           sessionSetsDone={sessionSetsDone}
+          lastLoggedSetByExId={lastLoggedSetByExId}
           sessionSwaps={sessionSwaps}
           aiSuggestions={aiSuggestions}
           loadingSuggestionKey={loadingSuggestionKey}
@@ -2877,8 +3120,8 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                   Usunąć plan treningowy?
                 </h3>
                 <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                  Czy na pewno chcesz trwale usunąć plan{' '}
-                  <span className="font-semibold text-white">„{planToDelete.name}”</span>? Tej operacji nie można cofnąć.
+                  Czy na pewno chcesz usunąć plan{' '}
+                  <span className="font-semibold text-white">„{planToDelete.name}”</span>? Możesz cofnąć tę operację jednym kliknięciem tuż po zatwierdzeniu.
                 </p>
               </div>
             </div>
@@ -2922,6 +3165,20 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         initialMuscleGroup={libraryFilterGroup}
         replaceTargetName={replaceTargetEx?.name}
         activeDayName={currentDay?.name}
+        excludeNames={
+          libraryMode === 'backup' && replaceTargetEx
+            ? [
+                replaceTargetEx.name,
+                ...(replaceTargetEx.backupExercises || []).map((b) => b.name),
+              ]
+            : []
+        }
+        backupCount={
+          libraryMode === 'backup' && replaceTargetEx
+            ? replaceTargetEx.backupExercises?.length || 0
+            : 0
+        }
+        maxBackups={MAX_BACKUP_EXERCISES}
         customExercises={customExercises}
         onClose={() => {
           setLibraryOpen(false);

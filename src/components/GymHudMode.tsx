@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Dumbbell,
   Loader2,
   Minus,
@@ -21,7 +22,9 @@ import {
 } from 'lucide-react';
 import {
   MUSCLE_GROUP_COLORS,
+  MUSCLE_GROUP_EMOJIS,
   MUSCLE_GROUP_LABELS,
+  MUSCLE_GROUP_SHORT_LABELS,
   type ExerciseAlternativeOption,
   type ExerciseStat,
   type SessionExerciseSwap,
@@ -36,10 +39,14 @@ import {
   sanitizeReps,
   sanitizeWeightKg,
 } from '../utils/exerciseStats';
-import { inferMuscleGroupFromName } from '../utils/exercises';
+import { classifyExercise } from '../utils/exercises';
 import { useVoiceRecognition } from '../hooks/useVoiceRecognition';
 import { triggerHaptic, triggerPrHaptic } from '../utils/haptics';
 import { parsePolishWorkoutSetTranscript } from '../utils/voiceQuickLog';
+import {
+  resolveCopyPreviousSetTarget,
+  resolveLastSessionSetHint,
+} from '../utils/convenience';
 import { AiSwapAlternativesPanel } from './AiSwapAlternativesPanel';
 import { ExerciseTechNoteField } from './ExerciseTechNoteField';
 import { PlateCalculatorSheet } from './PlateCalculatorSheet';
@@ -51,11 +58,13 @@ import {
 
 interface GymHudModeProps {
   open: boolean;
+  todayKey?: string;
   day: WorkoutDay;
   initialExerciseIndex: number;
   exerciseStats: Record<string, ExerciseStat>;
   exerciseNotes: Record<string, string>;
   sessionSetsDone: Record<string, number>;
+  lastLoggedSetByExId?: Record<string, { weightKg: number; reps: number }>;
   sessionSwaps: Record<string, SessionExerciseSwap>;
   aiSuggestions: Record<string, string>;
   loadingSuggestionKey: string | null;
@@ -119,11 +128,13 @@ function playTimerFinishChime(): void {
 
 export const GymHudMode: React.FC<GymHudModeProps> = ({
   open,
+  todayKey = '',
   day,
   initialExerciseIndex,
   exerciseStats,
   exerciseNotes,
   sessionSetsDone,
+  lastLoggedSetByExId = {},
   sessionSwaps,
   aiSuggestions,
   loadingSuggestionKey,
@@ -374,11 +385,17 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
 
   if (!open || !currentExercise) return null;
 
-  const group = currentExercise.muscleGroup || inferMuscleGroupFromName(currentExercise.name);
+  const classification = classifyExercise(currentExercise.name, currentExercise.muscleGroup);
+  const group = classification.primary;
   const groupColor = MUSCLE_GROUP_COLORS[group];
   const setsCompleted = sessionSetsDone[currentExercise.id] || 0;
   const activeSetNumber = Math.min(currentExercise.sets, setsCompleted + 1);
   const allSetsDoneForExercise = setsCompleted >= currentExercise.sets;
+  const lastSessionHint = resolveLastSessionSetHint(stat, todayKey);
+  const copyPrevTarget = resolveCopyPreviousSetTarget(
+    lastLoggedSetByExId[currentExercise.id],
+    stat
+  );
 
   const suggestion = aiSuggestions[exerciseKey];
   const isLoadingSuggestion = loadingSuggestionKey === exerciseKey;
@@ -414,7 +431,7 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
       />
 
       {/* Top HUD Bar */}
-      <header className="relative z-10 shrink-0 flex items-center justify-between gap-3 px-4 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 border-b border-white/[0.08] bg-[#0B0B0F]/90 backdrop-blur-xl">
+      <header className="relative z-10 shrink-0 flex items-center justify-between gap-3 px-4 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 border-b border-white/10 bg-[#09090B]/85 backdrop-blur-2xl">
         <div className="min-w-0 flex items-center gap-2.5">
           <div
             className="w-9 h-9 rounded-xl border flex items-center justify-center shrink-0"
@@ -432,7 +449,7 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
                 className="text-[11px] font-semibold uppercase tracking-[0.14em] truncate"
                 style={{ color: 'var(--pf-accent)' }}
               >
-                Tryb Siłownia · HUD
+                Tryb Siłownia
               </p>
               {deloadModeActive && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#10B981]/18 border border-[#10B981]/45 text-[10px] font-extrabold uppercase tracking-wider text-[#6EE7B7] shrink-0">
@@ -459,7 +476,7 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Wyjdź z trybu Siłownia HUD"
+          aria-label="Wyjdź z Trybu Siłownia"
           className="min-h-[42px] px-3.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.12] text-xs font-semibold text-zinc-100 flex items-center gap-1.5 transition-colors shrink-0"
         >
           <X className="w-4 h-4 text-zinc-300" aria-hidden="true" />
@@ -474,10 +491,14 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span
-                className="text-xs font-semibold uppercase tracking-wider"
+                className="text-xs font-semibold tracking-wide inline-flex items-center gap-1"
                 style={{ color: groupColor }}
               >
-                {MUSCLE_GROUP_LABELS[group]}
+                <span aria-hidden="true">{MUSCLE_GROUP_EMOJIS[group]}</span>
+                <span>{MUSCLE_GROUP_SHORT_LABELS[group]}</span>
+                {classification.subTag && (
+                  <span className="text-zinc-300 font-medium">• {classification.subTag}</span>
+                )}
               </span>
               <span className="font-mono tabular-nums text-xs text-zinc-300">
                 Cel:{' '}
@@ -498,26 +519,26 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
                   onClick={() => onCycleBackupSwap(currentExercise)}
                   title={
                     activeSwap?.source === 'backup'
-                      ? `Przełącz ćwiczenie zapasowe (${(activeSwap.backupIndex ?? 0) + 1}/${activeSwap.backupTotal ?? 1})`
-                      : `Szybka zamiana 1-tap na zapasowe (${currentExercise.backupExercises?.[0]?.name || ''})`
+                      ? `Przełącz zastępstwo (${(activeSwap.backupIndex ?? 0) + 1}/${activeSwap.backupTotal ?? 1})`
+                      : `Zamień na zastępstwo: ${currentExercise.backupExercises?.[0]?.name || ''}`
                   }
                   aria-label={
                     activeSwap?.source === 'backup'
-                      ? `Przełącz kolejne ćwiczenie zapasowe dla ${activeSwap.original.name}`
-                      : `Szybka zamiana 1-tap na ćwiczenie zapasowe dla ${currentExercise.name}`
+                      ? `Przełącz kolejne zastępstwo dla ${activeSwap.original.name}`
+                      : `Zamień 1 kliknięciem na zastępstwo dla ${currentExercise.name}`
                   }
-                  className={`min-h-[34px] px-2.5 rounded-xl border inline-flex items-center gap-1 text-xs font-bold transition-all active:scale-95 shrink-0 ${
+                  className={`min-h-[38px] px-3 rounded-xl border inline-flex items-center gap-1.5 text-xs font-bold transition-all active:scale-95 shrink-0 ${
                     activeSwap?.source === 'backup'
-                      ? 'bg-[#84CC16]/20 border-[#84CC16]/60 text-[#BEF264] shadow-[0_0_16px_-4px_rgba(132,204,22,0.55)]'
-                      : 'bg-[#84CC16]/10 hover:bg-[#84CC16]/20 border-[#84CC16]/35 text-[#A3E635]'
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
+                      : 'bg-emerald-500/12 hover:bg-emerald-500/22 border-emerald-500/40 text-emerald-300'
                   }`}
                 >
-                  <Repeat2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  {activeSwap?.source === 'backup' && (
-                    <span className="font-mono tabular-nums text-[11px]">
-                      {(activeSwap.backupIndex ?? 0) + 1}/{activeSwap.backupTotal ?? 1}
-                    </span>
-                  )}
+                  <Repeat2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {activeSwap?.source === 'backup'
+                      ? `Zastępstwo ${(activeSwap.backupIndex ?? 0) + 1}/${activeSwap.backupTotal ?? 1}`
+                      : 'Zastępstwo'}
+                  </span>
                 </button>
               )}
               {activeSwap && (
@@ -569,7 +590,7 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
                     key={sIdx}
                     className={`h-2 flex-1 rounded-full transition-all ${
                       done
-                        ? 'bg-[#10B981] shadow-[0_0_10px_rgba(16,185,129,0.5)]'
+                        ? 'bg-[#10B981]'
                         : current
                           ? 'bg-[#FF5E3A]'
                           : 'bg-white/[0.12]'
@@ -873,6 +894,37 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
               )
             )}
 
+            {/* Quiet Last-Session Hint + 1-Tap Copy Previous Set */}
+            {(lastSessionHint || copyPrevTarget) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                {lastSessionHint ? (
+                  <span className="font-mono tabular-nums text-zinc-500">
+                    {lastSessionHint.isFromToday ? 'Poprz. seria:' : 'Poprz. sesja:'}{' '}
+                    <span className="text-zinc-300">
+                      {formatWeightKg(lastSessionHint.weightKg)} kg × {lastSessionHint.reps}
+                    </span>
+                  </span>
+                ) : (
+                  <span />
+                )}
+
+                {copyPrevTarget && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      setWeightInput(formatWeightKg(copyPrevTarget.weightKg));
+                      setRepsInput(String(copyPrevTarget.reps));
+                    }}
+                    className="min-h-[34px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1.5 transition-colors active:scale-[0.98] whitespace-nowrap"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                    <span>Kopiuj z poprzedniej serii</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Weight Stepper Card */}
             <div className="glass-card rounded-3xl p-4 space-y-2 border-white/[0.12]">
               <div className="flex items-center justify-between gap-2">
@@ -928,9 +980,10 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
                   step="0.5"
                   min={0}
                   max={500}
+                  placeholder={lastSessionHint ? formatWeightKg(lastSessionHint.weightKg) : undefined}
                   value={weightInput}
                   onChange={(e) => setWeightInput(e.target.value)}
-                  className="w-full min-h-[56px] rounded-2xl bg-black/55 border border-white/[0.14] text-center font-mono tabular-nums text-3xl font-extrabold text-white focus:outline-none focus:border-[#A855F7]"
+                  className="w-full min-h-[56px] rounded-2xl bg-black/55 border border-white/[0.14] text-center font-mono tabular-nums text-3xl font-extrabold text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#A855F7]"
                 />
                 <button
                   type="button"
@@ -973,9 +1026,10 @@ export const GymHudMode: React.FC<GymHudModeProps> = ({
                   inputMode="numeric"
                   min={1}
                   max={200}
+                  placeholder={lastSessionHint ? String(lastSessionHint.reps) : undefined}
                   value={repsInput}
                   onChange={(e) => setRepsInput(e.target.value)}
-                  className="w-full min-h-[56px] rounded-2xl bg-black/55 border border-white/[0.14] text-center font-mono tabular-nums text-3xl font-extrabold text-white focus:outline-none focus:border-[#22D3EE]"
+                  className="w-full min-h-[56px] rounded-2xl bg-black/55 border border-white/[0.14] text-center font-mono tabular-nums text-3xl font-extrabold text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#22D3EE]"
                 />
                 <button
                   type="button"

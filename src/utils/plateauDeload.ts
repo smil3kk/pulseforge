@@ -7,6 +7,9 @@ import type {
   WorkoutExercise,
 } from '../types/app';
 
+import { normalizeDateKey, safeFiniteNumber } from './firestoreSanitize';
+import { getTodayDateKey } from './nutrition';
+
 export const DEFAULT_DELOAD_DURATION_DAYS = 7;
 export const DEFAULT_DELOAD_REDUCTION_PCT = 28; // ~25-30% reduction
 
@@ -267,12 +270,13 @@ export function createDeloadModeState(
   durationDays = DEFAULT_DELOAD_DURATION_DAYS,
   reductionPct = DEFAULT_DELOAD_REDUCTION_PCT
 ): DeloadModeState {
-  const safeDuration = Math.max(1, Math.min(14, Math.round(durationDays)));
-  const safeReduction = Math.max(15, Math.min(40, Math.round(reductionPct)));
+  const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
+  const safeDuration = safeFiniteNumber(durationDays, DEFAULT_DELOAD_DURATION_DAYS, 1, 14, 0);
+  const safeReduction = safeFiniteNumber(reductionPct, DEFAULT_DELOAD_REDUCTION_PCT, 15, 40, 0);
   return {
     active: true,
-    startedAtDateKey: todayKey,
-    endsAtDateKey: shiftDateKeyDays(todayKey, safeDuration - 1),
+    startedAtDateKey: safeTodayKey,
+    endsAtDateKey: shiftDateKeyDays(safeTodayKey, safeDuration - 1),
     reductionPct: safeReduction,
   };
 }
@@ -281,13 +285,12 @@ export function createInactiveDeloadModeState(
   existing: DeloadModeState | undefined | null,
   todayKey: string
 ): DeloadModeState {
+  const safeTodayKey = normalizeDateKey(todayKey, getTodayDateKey());
   return {
     active: false,
-    startedAtDateKey: existing?.startedAtDateKey || todayKey,
-    endsAtDateKey: todayKey,
-    reductionPct: existing?.reductionPct
-      ? Math.max(15, Math.min(40, Math.round(existing.reductionPct)))
-      : DEFAULT_DELOAD_REDUCTION_PCT,
+    startedAtDateKey: normalizeDateKey(existing?.startedAtDateKey, safeTodayKey),
+    endsAtDateKey: safeTodayKey,
+    reductionPct: safeFiniteNumber(existing?.reductionPct, DEFAULT_DELOAD_REDUCTION_PCT, 15, 40, 0),
   };
 }
 

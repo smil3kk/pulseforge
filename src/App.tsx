@@ -1,19 +1,44 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { AICoachChat } from './components/AICoachChat';
 import { AppShell } from './components/AppShell';
-import { AuthScreen } from './components/AuthScreen';
+import { BackgroundScanBanner } from './components/BackgroundScanBanner';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { FoodView } from './components/FoodView';
-import { ProfileView } from './components/ProfileView';
-import { AppShellSkeleton } from './components/SkeletonLoaders';
-import { SleepView } from './components/SleepView';
-import { WorkoutView } from './components/WorkoutView';
+import { AppShellSkeleton, TabViewSkeleton } from './components/SkeletonLoaders';
+import { UndoToast } from './components/UndoToast';
+import { BackgroundScanProvider } from './context/BackgroundScanContext';
+import { UndoProvider, useUndo } from './context/UndoContext';
+
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const FoodView = lazy(() =>
+  import('./components/FoodView').then((m) => ({ default: m.FoodView }))
+);
+const WorkoutView = lazy(() =>
+  import('./components/WorkoutView').then((m) => ({ default: m.WorkoutView }))
+);
+const SleepView = lazy(() =>
+  import('./components/SleepView').then((m) => ({ default: m.SleepView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const AICoachChat = lazy(() =>
+  import('./components/AICoachChat').then((m) => ({ default: m.AICoachChat }))
+);
 import { useAppData } from './hooks/useAppData';
 import { runAutopilotSyncApi } from './services/aiApi';
-import type { AppTab, FoodSubTab } from './types/app';
+import type {
+  AppTab,
+  AutoScheduleConfig,
+  CalendarDayOverride,
+  DayType,
+  FoodSubTab,
+  MealEntry,
+  WorkoutSubTab,
+} from './types/app';
 import {
   buildAutopilotState,
   buildAutopilotWorkoutAdaptation,
@@ -24,9 +49,13 @@ import { getActiveMacroTargets, normalizeWorkoutIndex } from './utils/dayType';
 import { applyNeonThemeToDom, normalizeNeonTheme, saveStoredNeonTheme } from './utils/neonTheme';
 import { calculateDailySummary } from './utils/nutrition';
 import { estimateStepsBurnedKcal } from './utils/steps';
+import {
+  collectCompletedWorkoutDateKeys,
+  resolveScheduledDay,
+} from './utils/trainingCalendar';
 import { shiftCalendarDateKey } from './utils/weightProgress';
 
-function mapAutopilotFirestoreErrorToPolish(error: unknown): string {
+function mapFirestoreSyncErrorToPolish(error: unknown, featureLabel: string): string {
   const rawMessage = error instanceof Error ? error.message : String(error ?? '');
   let detail = rawMessage;
   if (rawMessage.trim().startsWith('{')) {
@@ -41,28 +70,66 @@ function mapAutopilotFirestoreErrorToPolish(error: unknown): string {
   }
 
   if (/permission[-_]denied|Missing or insufficient permissions/i.test(detail)) {
-    return 'Nie udało się zapisać Autopilota AI (brak uprawnień Firestore). Odśwież aplikację lub zaloguj się ponownie.';
+    return `Nie udało się zapisać zmian (${featureLabel} — brak uprawnień Firestore). Odśwież aplikację lub zaloguj się ponownie.`;
   }
   if (/unavailable|client is offline|offline|network|Failed to get document/i.test(detail)) {
-    return 'Brak połączenia z bazą Firestore. Sprawdź dostęp do internetu i spróbuj ponownie włączyć Autopilota AI.';
+    return `Brak połączenia z bazą Firestore. Sprawdź dostęp do internetu i spróbuj ponownie zapisać (${featureLabel}).`;
   }
   if (/unauthenticated|auth/i.test(detail)) {
-    return 'Twoja sesja wygasła. Zaloguj się ponownie, aby zapisać ustawienia Autopilota AI.';
+    return `Twoja sesja wygasła. Zaloguj się ponownie, aby zapisać ustawienia (${featureLabel}).`;
   }
   if (/resource[-_]exhausted|quota/i.test(detail)) {
     return 'Przekroczono dzienny limit zapisów w bazie Firestore. Spróbuj ponownie później.';
   }
-  return 'Nie udało się zapisać stanu Trybu Autopilot AI w bazie danych. Spróbuj ponownie za chwilę.';
+  return `Nie udało się zapisać ustawień (${featureLabel}) w bazie danych. Spróbuj ponownie za chwilę.`;
 }
 
 function FormaAIApp() {
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [foodSubTab, setFoodSubTab] = useState<FoodSubTab>('journal');
+  const [workoutSubTab, setWorkoutSubTab] = useState<WorkoutSubTab>('plans');
   const [autopilotSyncing, setAutopilotSyncing] = useState(false);
   const [autopilotSyncMessage, setAutopilotSyncMessage] = useState<string | null>(null);
   const [autopilotSyncError, setAutopilotSyncError] = useState<string | null>(null);
   const [autopilotToastError, setAutopilotToastError] = useState<string | null>(null);
+  const manualDayTypeOverrideDateRef = useRef<string | null>(null);
   const data = useAppData();
+  const { pushUndo } = useUndo();
+
+  const handleAddMealWithUndo = useCallback(
+    async (mealInput: Omit<MealEntry, 'id' | 'userId' | 'createdAtMs'>) => {
+      const created = await data.addMeal(mealInput);
+      if (created) {
+        pushUndo(`Dodano „${created.title}”`, () => data.deleteMeal(created.id));
+      }
+    },
+    [data.addMeal, data.deleteMeal, pushUndo]
+  );
+
+  const handleDeleteMealWithUndo = useCallback(
+    async (mealId: string) => {
+      const snapshot = data.meals.find((m) => m.id === mealId) || null;
+      await data.deleteMeal(mealId);
+      if (snapshot) {
+        pushUndo(`Usunięto „${snapshot.title}”`, () => data.restoreMeal(snapshot));
+      }
+    },
+    [data.deleteMeal, data.meals, data.restoreMeal, pushUndo]
+  );
+
+  const handleDeletePlanWithUndo = useCallback(
+    async (planId: string) => {
+      const snapshot = data.workoutPlans.find((p) => p.id === planId) || null;
+      const wasActive = data.activePlanId === planId;
+      await data.deleteWorkoutPlan(planId);
+      if (snapshot) {
+        pushUndo(`Usunięto plan „${snapshot.name}”`, () =>
+          data.restoreWorkoutPlan(snapshot, wasActive)
+        );
+      }
+    },
+    [data.activePlanId, data.deleteWorkoutPlan, data.restoreWorkoutPlan, data.workoutPlans, pushUndo]
+  );
 
   useEffect(() => {
     if (!autopilotToastError) return;
@@ -79,10 +146,37 @@ function FormaAIApp() {
     saveStoredNeonTheme(theme);
   }, [data.profile?.neonTheme]);
 
-  const handleOpenQuickFill = () => {
+  const handleOpenQuickFill = useCallback(() => {
     setFoodSubTab('quick');
     setActiveTab('food');
-  };
+  }, []);
+
+  const handleApplyCalorieGoal = useCallback(
+    (nextCaloriesGoal: number) =>
+      data.updateProfileGoals({ dailyCaloriesGoal: nextCaloriesGoal }),
+    [data.updateProfileGoals]
+  );
+
+  // Silently warm up secondary lazy-loaded tabs during idle time so switching feels instant
+  useEffect(() => {
+    if (!data.profile) return;
+    const warmUp = () => {
+      void import('./components/FoodView');
+      void import('./components/WorkoutView');
+      void import('./components/SleepView');
+      void import('./components/ProfileView');
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(warmUp, { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warmUp, 1200);
+    return () => window.clearTimeout(timer);
+  }, [data.profile]);
 
   const stepsBurnedKcal = useMemo(
     () => estimateStepsBurnedKcal(data.todaySteps),
@@ -187,7 +281,7 @@ function FormaAIApp() {
             : 'Tryb Autopilot AI został wyłączony.'
         );
       } catch (error) {
-        const polishMsg = mapAutopilotFirestoreErrorToPolish(error);
+        const polishMsg = mapFirestoreSyncErrorToPolish(error, 'Autopilot AI');
         setAutopilotSyncMessage(null);
         setAutopilotSyncError(polishMsg);
         setAutopilotToastError(polishMsg);
@@ -195,6 +289,136 @@ function FormaAIApp() {
     },
     [data]
   );
+
+  const completedWorkoutDateKeys = useMemo(
+    () =>
+      collectCompletedWorkoutDateKeys(
+        data.exerciseStats,
+        data.dailyDayTypesByDate,
+        data.adaptations
+      ),
+    [data.adaptations, data.dailyDayTypesByDate, data.exerciseStats]
+  );
+
+  const todaySchedule = useMemo(
+    () =>
+      resolveScheduledDay({
+        dateKey: data.todayKey,
+        todayKey: data.todayKey,
+        calendarState: data.trainingCalendar,
+        plans: data.workoutPlans,
+        completedDateKeys: completedWorkoutDateKeys,
+      }),
+    [completedWorkoutDateKeys, data.todayKey, data.trainingCalendar, data.workoutPlans]
+  );
+
+  // Auto-sync today's Day Type (Dzień Treningowy / Nietreningowy) from calendar schedule
+  // ONLY when user has not manually overridden today's DayType toggle
+  const autoSyncedScheduleRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (data.dataLoading || !data.profile) return;
+    if (todaySchedule.kind !== 'plan' && todaySchedule.kind !== 'rest') return;
+    if (manualDayTypeOverrideDateRef.current === data.todayKey) return;
+    if (data.hasExplicitTodayDayType) return;
+
+    const desiredDayType: DayType = todaySchedule.kind === 'rest' ? 'rest' : 'training';
+    if (data.todayDayType.dayType === desiredDayType) return;
+
+    const syncSig = `${data.todayKey}:${desiredDayType}:${todaySchedule.source}`;
+    if (autoSyncedScheduleRef.current === syncSig) return;
+    autoSyncedScheduleRef.current = syncSig;
+
+    void data.setTodayDayType(desiredDayType).catch(() => {
+      // Błąd auto-synchronizacji w tle jest już zalogowany przez warstwę Firestore.
+    });
+  }, [
+    data,
+    todaySchedule.kind,
+    todaySchedule.source,
+  ]);
+
+  const handleSetDayType = useCallback(
+    async (nextDayType: DayType) => {
+      manualDayTypeOverrideDateRef.current = data.todayKey;
+      setAutopilotToastError(null);
+      try {
+        await data.setTodayDayType(nextDayType);
+      } catch (error) {
+        const polishMsg = mapFirestoreSyncErrorToPolish(error, 'Dzień Treningowy / Nietreningowy');
+        setAutopilotToastError(polishMsg);
+      }
+    },
+    [data]
+  );
+
+  const handleSaveAutoSchedule = useCallback(
+    async (config: AutoScheduleConfig) => {
+      setAutopilotToastError(null);
+      try {
+        await data.saveAutoScheduleConfig(config);
+        const nextResolved = resolveScheduledDay({
+          dateKey: data.todayKey,
+          todayKey: data.todayKey,
+          calendarState: { ...data.trainingCalendar, autoSchedule: config },
+          plans: data.workoutPlans,
+          completedDateKeys: completedWorkoutDateKeys,
+        });
+        if (
+          (nextResolved.kind === 'plan' || nextResolved.kind === 'rest') &&
+          manualDayTypeOverrideDateRef.current !== data.todayKey
+        ) {
+          const desired: DayType = nextResolved.kind === 'rest' ? 'rest' : 'training';
+          if (data.todayDayType.dayType !== desired) {
+            await data.setTodayDayType(desired);
+          }
+        }
+      } catch (error) {
+        const polishMsg = mapFirestoreSyncErrorToPolish(error, 'Automatyczny grafik');
+        setAutopilotToastError(polishMsg);
+        throw error;
+      }
+    },
+    [completedWorkoutDateKeys, data]
+  );
+
+  const handleSetCalendarOverride = useCallback(
+    async (dateKey: string, override: CalendarDayOverride | null) => {
+      setAutopilotToastError(null);
+      try {
+        await data.setCalendarDayOverride(dateKey, override);
+        // When user explicitly edits today's calendar entry, sync today's Day Type immediately
+        if (dateKey === data.todayKey && override) {
+          const desired: DayType = override.kind === 'rest' ? 'rest' : 'training';
+          if (data.todayDayType.dayType !== desired) {
+            await data.setTodayDayType(desired);
+          }
+        }
+      } catch (error) {
+        const polishMsg = mapFirestoreSyncErrorToPolish(error, 'Kalendarz Treningowy');
+        setAutopilotToastError(polishMsg);
+        throw error;
+      }
+    },
+    [data]
+  );
+
+  const handleStartTodayWorkout = useCallback(async () => {
+    if (todaySchedule.kind === 'plan' && todaySchedule.planId) {
+      if (todaySchedule.planId !== data.activePlanId) {
+        await data.selectActiveWorkoutPlan(todaySchedule.planId);
+      }
+      if (typeof todaySchedule.dayIndex === 'number') {
+        await data.setActiveDayIndex(todaySchedule.dayIndex);
+      }
+    }
+    setWorkoutSubTab('plans');
+    setActiveTab('workout');
+  }, [data, todaySchedule.dayIndex, todaySchedule.kind, todaySchedule.planId]);
+
+  const handleOpenCalendarFromDashboard = useCallback(() => {
+    setWorkoutSubTab('calendar');
+    setActiveTab('workout');
+  }, []);
 
   const handleRunAutopilotFullSync = useCallback(async () => {
     if (!data.profile || !scienceMacroPlan || autopilotSyncing) return;
@@ -318,17 +542,19 @@ function FormaAIApp() {
 
   if (!data.isAuthenticated) {
     return (
-      <AuthScreen
-        needsEmailVerification={data.needsEmailVerification}
-        pendingEmail={data.firebaseUser?.email}
-        onLoginEmail={data.loginWithEmail}
-        onRegisterEmail={data.registerWithEmail}
-        onLoginGoogle={data.loginWithGoogle}
-        onResendVerification={data.resendVerificationEmail}
-        onRefreshVerification={data.refreshVerificationStatus}
-        onLogout={data.logout}
-        onEnterDemo={data.enterDemoMode}
-      />
+      <Suspense fallback={<AppShellSkeleton mode="boot" />}>
+        <AuthScreen
+          needsEmailVerification={data.needsEmailVerification}
+          pendingEmail={data.firebaseUser?.email}
+          onLoginEmail={data.loginWithEmail}
+          onRegisterEmail={data.registerWithEmail}
+          onLoginGoogle={data.loginWithGoogle}
+          onResendVerification={data.resendVerificationEmail}
+          onRefreshVerification={data.refreshVerificationStatus}
+          onLogout={data.logout}
+          onEnterDemo={data.enterDemoMode}
+        />
+      </Suspense>
     );
   }
 
@@ -350,6 +576,7 @@ function FormaAIApp() {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          className="min-w-0"
         >
           {activeTab === 'dashboard' && (
             <DashboardView
@@ -381,143 +608,165 @@ function FormaAIApp() {
               onToggleAutopilot={handleToggleAutopilot}
               onRunAutopilotSync={handleRunAutopilotFullSync}
               onApplyAutopilotWorkoutAdjustment={handleApplyAutopilotWorkoutAdjustment}
-              onSetDayType={data.setTodayDayType}
+              onSetDayType={handleSetDayType}
               onAddSteps={data.addTodaySteps}
               onSetSteps={data.setTodaySteps}
               onToggleIncludeSteps={data.toggleIncludeStepsInBudget}
               onAddWater={data.addTodayWater}
               onAddCaffeine={data.addTodayCaffeine}
               onToggleSupplement={data.toggleTodaySupplement}
-              onApplyCalorieGoal={(nextCaloriesGoal) =>
-                data.updateProfileGoals({ dailyCaloriesGoal: nextCaloriesGoal })
-              }
+              onApplyCalorieGoal={handleApplyCalorieGoal}
               onResetCalorieAdjustments={data.resetCalorieAdjustments}
               onNavigate={setActiveTab}
               onOpenQuickFill={handleOpenQuickFill}
+              todaySchedule={todaySchedule}
+              onStartTodayWorkout={handleStartTodayWorkout}
+              onOpenCalendar={handleOpenCalendarFromDashboard}
             />
           )}
 
           {activeTab === 'food' && (
-            <FoodView
-              todayKey={data.todayKey}
-              dayType={data.todayDayType.dayType}
-              todayMeals={data.todayMeals}
-              yesterdayMealsCount={data.yesterdayMeals.length}
-              favoriteMeals={data.favoriteMeals}
-              nutritionSummary={nutritionSummary}
-              todayCalorieAdjustment={data.todayCalorieAdjustment}
-              dailyCalorieAdjustmentsByDate={data.dailyCalorieAdjustmentsByDate}
-              activeSubTab={foodSubTab}
-              onChangeSubTab={setFoodSubTab}
-              customQuickProducts={data.customQuickProducts}
-              onAddCustomQuickProduct={data.addCustomQuickProduct}
-              onDeleteCustomQuickProduct={data.deleteCustomQuickProduct}
-              onAddMeal={data.addMeal}
-              onDeleteMeal={data.deleteMeal}
-              onToggleFavoriteMeal={data.toggleFavoriteMeal}
-              onDeleteFavoriteMeal={data.deleteFavoriteMeal}
-              onRelogFavoriteMeal={data.relogFavoriteMeal}
-              onCopyYesterdayMeals={data.copyYesterdayMeals}
-              onApplySurplusSpread={data.applySurplusSpread}
-              onResetCalorieAdjustments={data.resetCalorieAdjustments}
-            />
+            <Suspense fallback={<TabViewSkeleton />}>
+              <FoodView
+                todayKey={data.todayKey}
+                dayType={data.todayDayType.dayType}
+                allMeals={data.meals}
+                todayMeals={data.todayMeals}
+                yesterdayMealsCount={data.yesterdayMeals.length}
+                favoriteMeals={data.favoriteMeals}
+                nutritionSummary={nutritionSummary}
+                todayCalorieAdjustment={data.todayCalorieAdjustment}
+                dailyCalorieAdjustmentsByDate={data.dailyCalorieAdjustmentsByDate}
+                activeSubTab={foodSubTab}
+                onChangeSubTab={setFoodSubTab}
+                customQuickProducts={data.customQuickProducts}
+                onAddCustomQuickProduct={data.addCustomQuickProduct}
+                onDeleteCustomQuickProduct={data.deleteCustomQuickProduct}
+                onAddMeal={handleAddMealWithUndo}
+                onDeleteMeal={handleDeleteMealWithUndo}
+                onToggleFavoriteMeal={data.toggleFavoriteMeal}
+                onDeleteFavoriteMeal={data.deleteFavoriteMeal}
+                onRelogFavoriteMeal={data.relogFavoriteMeal}
+                onCopyYesterdayMeals={data.copyYesterdayMeals}
+                onApplySurplusSpread={data.applySurplusSpread}
+                onResetCalorieAdjustments={data.resetCalorieAdjustments}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'workout' && (
-            <WorkoutView
-              todayKey={data.todayKey}
-              workoutPlan={data.workoutPlan}
-              workoutPlans={data.workoutPlans}
-              workoutPlansLoaded={data.workoutPlansLoaded}
-              activePlanId={data.activePlanId}
-              nextWorkoutIndex={data.profile.nextWorkoutIndex}
-              todayDayType={data.todayDayType}
-              restDayCalorieAdjustment={data.profile.restDayCalorieAdjustment}
-              trainingMacros={data.profile.trainingMacros}
-              restMacros={data.profile.restMacros}
-              nutritionSummary={nutritionSummary}
-              sleepLogs={data.sleepLogs}
-              latestSleep={data.latestSleep}
-              todaySteps={data.todaySteps}
-              dailyStepsGoal={data.profile.dailyStepsGoal}
-              todayAdaptation={data.todayAdaptation}
-              adaptations={data.adaptations}
-              dailyDayTypesByDate={data.dailyDayTypesByDate}
-              deloadMode={data.profile.deloadMode}
-              autopilotEnabled={Boolean(data.profile.autopilotEnabled)}
-              autopilotReadiness={autopilotReadiness}
-              onApplyAutopilotWorkoutAdjustment={handleApplyAutopilotWorkoutAdjustment}
-              customExercises={data.customExercises}
-              exerciseStats={data.exerciseStats}
-              exerciseNotes={data.exerciseNotes}
-              onSetDayType={data.setTodayDayType}
-              onCompleteWorkout={data.completeWorkoutAndAdvanceQueue}
-              onSelectActiveDay={data.setActiveDayIndex}
-              onSavePlan={data.saveWorkoutPlan}
-              onSelectPlan={data.selectActiveWorkoutPlan}
-              onCreatePlan={data.createWorkoutPlan}
-              onUpdatePlan={data.updateWorkoutPlan}
-              onDuplicatePlan={data.duplicateWorkoutPlan}
-              onDeletePlan={data.deleteWorkoutPlan}
-              onSaveAdaptation={data.saveTodayAdaptation}
-              onUpdateAdaptationStatus={data.updateAdaptationStatus}
-              onAddCustomExercise={data.addCustomExercise}
-              onDeleteCustomExercise={data.deleteCustomExercise}
-              onLogExerciseSet={data.logExerciseSet}
-              onSaveExerciseNote={data.saveExerciseNote}
-              onActivateDeload={data.activateDeloadMode}
-              onDeactivateDeload={data.deactivateDeloadMode}
-            />
+            <Suspense fallback={<TabViewSkeleton />}>
+              <WorkoutView
+                todayKey={data.todayKey}
+                workoutPlan={data.workoutPlan}
+                workoutPlans={data.workoutPlans}
+                workoutPlansLoaded={data.workoutPlansLoaded}
+                activePlanId={data.activePlanId}
+                nextWorkoutIndex={data.profile.nextWorkoutIndex}
+                todayDayType={data.todayDayType}
+                restDayCalorieAdjustment={data.profile.restDayCalorieAdjustment}
+                trainingMacros={data.profile.trainingMacros}
+                restMacros={data.profile.restMacros}
+                nutritionSummary={nutritionSummary}
+                sleepLogs={data.sleepLogs}
+                latestSleep={data.latestSleep}
+                todaySteps={data.todaySteps}
+                dailyStepsGoal={data.profile.dailyStepsGoal}
+                todayAdaptation={data.todayAdaptation}
+                adaptations={data.adaptations}
+                dailyDayTypesByDate={data.dailyDayTypesByDate}
+                deloadMode={data.profile.deloadMode}
+                autopilotEnabled={Boolean(data.profile.autopilotEnabled)}
+                autopilotReadiness={autopilotReadiness}
+                onApplyAutopilotWorkoutAdjustment={handleApplyAutopilotWorkoutAdjustment}
+                customExercises={data.customExercises}
+                exerciseStats={data.exerciseStats}
+                exerciseNotes={data.exerciseNotes}
+                onSetDayType={handleSetDayType}
+                onCompleteWorkout={data.completeWorkoutAndAdvanceQueue}
+                onSelectActiveDay={data.setActiveDayIndex}
+                onSavePlan={data.saveWorkoutPlan}
+                onSelectPlan={data.selectActiveWorkoutPlan}
+                onCreatePlan={data.createWorkoutPlan}
+                onUpdatePlan={data.updateWorkoutPlan}
+                onDuplicatePlan={data.duplicateWorkoutPlan}
+                onDeletePlan={handleDeletePlanWithUndo}
+                onSaveAdaptation={data.saveTodayAdaptation}
+                onUpdateAdaptationStatus={data.updateAdaptationStatus}
+                onAddCustomExercise={data.addCustomExercise}
+                onDeleteCustomExercise={data.deleteCustomExercise}
+                onLogExerciseSet={data.logExerciseSet}
+                onRestoreExerciseStat={data.restoreExerciseStat}
+                onSaveExerciseNote={data.saveExerciseNote}
+                onActivateDeload={data.activateDeloadMode}
+                onDeactivateDeload={data.deactivateDeloadMode}
+                trainingCalendar={data.trainingCalendar}
+                activeSubTab={workoutSubTab}
+                onChangeSubTab={setWorkoutSubTab}
+                onSaveAutoSchedule={handleSaveAutoSchedule}
+                onSetCalendarOverride={handleSetCalendarOverride}
+                onMarkFreestyleCompleted={data.markFreestyleWorkoutCompleted}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'sleep' && (
-            <SleepView
-              todayKey={data.todayKey}
-              sleepHoursGoal={data.profile.sleepHoursGoal}
-              sleepLogs={data.sleepLogs}
-              todayHydration={data.todayHydration}
-              onAddSleepLog={data.addSleepLog}
-              onDeleteSleepLog={data.deleteSleepLog}
-              onNavigate={setActiveTab}
-            />
+            <Suspense fallback={<TabViewSkeleton />}>
+              <SleepView
+                todayKey={data.todayKey}
+                sleepHoursGoal={data.profile.sleepHoursGoal}
+                sleepLogs={data.sleepLogs}
+                todayHydration={data.todayHydration}
+                onAddSleepLog={data.addSleepLog}
+                onDeleteSleepLog={data.deleteSleepLog}
+                onNavigate={setActiveTab}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'profile' && (
-            <ProfileView
-              todayKey={data.todayKey}
-              profile={data.profile}
-              isDemoMode={data.isDemoMode}
-              weightLogs={data.weightLogs}
-              exerciseStats={data.exerciseStats}
-              scienceMacroPlan={scienceMacroPlan}
-              autopilotSyncing={autopilotSyncing}
-              autopilotSyncMessage={autopilotSyncMessage}
-              autopilotSyncError={autopilotSyncError}
-              onToggleAutopilot={handleToggleAutopilot}
-              onRunAutopilotSync={handleRunAutopilotFullSync}
-              onLogTodayWeight={data.logTodayWeight}
-              onUpdateGoals={data.updateProfileGoals}
-              onUpdateNeonTheme={data.updateNeonTheme}
-              onLogout={data.logout}
-            />
+            <Suspense fallback={<TabViewSkeleton />}>
+              <ProfileView
+                todayKey={data.todayKey}
+                profile={data.profile}
+                isDemoMode={data.isDemoMode}
+                weightLogs={data.weightLogs}
+                exerciseStats={data.exerciseStats}
+                scienceMacroPlan={scienceMacroPlan}
+                autopilotSyncing={autopilotSyncing}
+                autopilotSyncMessage={autopilotSyncMessage}
+                autopilotSyncError={autopilotSyncError}
+                onToggleAutopilot={handleToggleAutopilot}
+                onRunAutopilotSync={handleRunAutopilotFullSync}
+                onLogTodayWeight={data.logTodayWeight}
+                onUpdateGoals={data.updateProfileGoals}
+                onUpdateNeonTheme={data.updateNeonTheme}
+                onLogout={data.logout}
+              />
+            </Suspense>
           )}
         </motion.div>
       </AnimatePresence>
 
-      <AICoachChat
-        todayKey={data.todayKey}
-        dayType={data.todayDayType.dayType}
-        profile={data.profile}
-        nutritionSummary={nutritionSummary}
-        todayMeals={data.todayMeals}
-        todaySteps={data.todaySteps}
-        latestSleep={data.latestSleep}
-        workoutPlan={data.workoutPlan}
-        todayAdaptation={data.todayAdaptation}
-        messages={data.chatMessages}
-        onAddMessage={data.addChatMessage}
-        onClearHistory={data.clearChatHistory}
-      />
+      <BackgroundScanBanner onNavigate={setActiveTab} />
+      <UndoToast />
+
+      <Suspense fallback={null}>
+        <AICoachChat
+          todayKey={data.todayKey}
+          dayType={data.todayDayType.dayType}
+          profile={data.profile}
+          nutritionSummary={nutritionSummary}
+          todayMeals={data.todayMeals}
+          todaySteps={data.todaySteps}
+          latestSleep={data.latestSleep}
+          workoutPlan={data.workoutPlan}
+          todayAdaptation={data.todayAdaptation}
+          messages={data.chatMessages}
+          onAddMessage={data.addChatMessage}
+          onClearHistory={data.clearChatHistory}
+        />
+      </Suspense>
 
       {autopilotToastError && (
         <div
@@ -528,7 +777,7 @@ function FormaAIApp() {
         >
           <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-semibold text-red-200">Błąd zapisu Autopilota AI</p>
+            <p className="text-xs font-semibold text-red-200">Błąd zapisu w bazie danych</p>
             <p className="text-xs text-red-100/90 leading-relaxed">{autopilotToastError}</p>
           </div>
           <button
@@ -549,7 +798,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">
-        <FormaAIApp />
+        <UndoProvider>
+          <BackgroundScanProvider>
+            <FormaAIApp />
+          </BackgroundScanProvider>
+        </UndoProvider>
       </MotionConfig>
     </ErrorBoundary>
   );

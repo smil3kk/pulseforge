@@ -15,7 +15,8 @@ import type {
   WorkoutDay,
 } from '../types/app';
 import { sanitizeMacroTargets } from './dayType';
-import type { DailyNutritionSummary } from './nutrition';
+import { normalizeDateKey, safeFiniteNumber } from './firestoreSanitize';
+import { getTodayDateKey, type DailyNutritionSummary } from './nutrition';
 import { isDeloadModeActive } from './plateauDeload';
 import { calculateRollingWeightStats, shiftCalendarDateKey } from './weightProgress';
 
@@ -268,18 +269,21 @@ export function buildAutopilotState(params: {
   notePl: string;
   plan: ScienceMacroPlan;
 }): AutopilotState {
+  const safeDateKey = normalizeDateKey(params.todayKey, getTodayDateKey());
   return {
-    lastRecalcDateKey: params.todayKey,
+    lastRecalcDateKey: safeDateKey,
     lastTrigger: VALID_AUTOPILOT_TRIGGERS.has(params.trigger) ? params.trigger : 'toggle',
-    lastNote: params.notePl.trim().slice(0, 260) || 'Autopilot: zaktualizowano cele żywieniowe.',
-    bmrKcal: Math.max(800, Math.min(5000, Math.round(params.plan.bmrKcal))),
-    tdeeKcal: Math.max(1000, Math.min(10000, Math.round(params.plan.tdeeKcal))),
-    avgSteps7d: Math.max(0, Math.min(150000, Math.round(params.plan.avgSteps7d))),
+    lastNote: String(params.notePl || '').trim().slice(0, 260) || 'Autopilot: zaktualizowano cele żywieniowe.',
+    bmrKcal: safeFiniteNumber(params.plan?.bmrKcal, 1800, 800, 5000, 0),
+    tdeeKcal: safeFiniteNumber(params.plan?.tdeeKcal, 2500, 1000, 10000, 0),
+    avgSteps7d: safeFiniteNumber(params.plan?.avgSteps7d, 8000, 0, 150000, 0),
     weightTrendKg:
-      params.plan.weightTrendKg !== null && Number.isFinite(params.plan.weightTrendKg)
-        ? Math.max(-30, Math.min(30, Math.round(params.plan.weightTrendKg * 10) / 10))
+      params.plan?.weightTrendKg !== null &&
+      params.plan?.weightTrendKg !== undefined &&
+      Number.isFinite(params.plan.weightTrendKg)
+        ? safeFiniteNumber(params.plan.weightTrendKg, 0, -30, 30, 1)
         : 0,
-    goalDeltaKcal: Math.max(-1000, Math.min(1000, Math.round(params.plan.goalDeltaKcal))),
+    goalDeltaKcal: safeFiniteNumber(params.plan?.goalDeltaKcal, 0, -1000, 1000, 0),
   };
 }
 

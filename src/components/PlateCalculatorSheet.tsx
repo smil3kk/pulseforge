@@ -211,7 +211,7 @@ export const PlateCalculatorSheet: React.FC<PlateCalculatorSheetProps> = ({
                         onClick={() => handleSelectBarbell(opt.weightKg)}
                         className={`min-h-[50px] px-2 py-2 rounded-2xl border text-center transition-all active:scale-[0.97] flex flex-col items-center justify-center gap-0.5 ${
                           active
-                            ? 'bg-[#A855F7]/20 border-[#A855F7]/65 text-white shadow-[0_0_18px_-6px_rgba(168,85,247,0.65)]'
+                            ? 'bg-[#A855F7]/18 border-[#A855F7]/55 text-white'
                             : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300'
                         }`}
                       >

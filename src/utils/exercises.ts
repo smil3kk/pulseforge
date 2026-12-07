@@ -2,18 +2,30 @@ import type { ExerciseLibraryItem, MuscleGroup, WorkoutDay, WorkoutExercise } fr
 import {
   classifyExercise,
   classifyExerciseByName,
+  encodeEquipmentInCue,
+  extractEquipmentFromCue,
+  inferExerciseEquipment,
   normalizePolishExerciseText,
   resolveImportedExerciseMuscleGroup,
   type ExerciseClassification,
+  type MuscleSubTag,
 } from './exerciseClassifier';
 import { makeSafeId } from './workout';
 
-export { classifyExercise, classifyExerciseByName, resolveImportedExerciseMuscleGroup };
-export type { ExerciseClassification };
+export {
+  classifyExercise,
+  classifyExerciseByName,
+  encodeEquipmentInCue,
+  extractEquipmentFromCue,
+  inferExerciseEquipment,
+  resolveImportedExerciseMuscleGroup,
+};
+export type { ExerciseClassification, MuscleSubTag };
 
 export interface ExerciseFilterOptions {
   query?: string;
   muscleGroup?: MuscleGroup | 'all';
+  subTag?: MuscleSubTag | 'all';
 }
 
 export function normalizePolishText(text: string): string {
@@ -26,11 +38,17 @@ export function filterExercises(
 ): ExerciseLibraryItem[] {
   const normalizedQuery = normalizePolishText(options.query || '');
   const group = options.muscleGroup && options.muscleGroup !== 'all' ? options.muscleGroup : null;
+  const subTag = options.subTag && options.subTag !== 'all' ? options.subTag : null;
 
   return exercises.filter((item) => {
     if (group && item.muscleGroup !== group) return false;
+    const classified = classifyExercise(item.name, item.muscleGroup);
+    if (subTag && classified.subTag !== subTag) return false;
     if (!normalizedQuery) return true;
-    const haystack = normalizePolishText(`${item.name} ${item.cue}`);
+    const equipment = inferExerciseEquipment(item.name, item.cue, item.equipment);
+    const haystack = normalizePolishText(
+      `${item.name} ${item.cue} ${equipment} ${classified.label} ${classified.subTag || ''}`
+    );
     return haystack.includes(normalizedQuery);
   });
 }
