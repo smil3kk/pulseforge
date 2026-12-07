@@ -1,0 +1,221 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Calm Cohesive Accent Tokens (Default: PulseForge) */
+:root,
+:root[data-neon-theme="pulseforge"] {
+  --pf-accent: #FF5E3A;
+  --pf-accent-secondary: #FB7185;
+  --pf-accent-tertiary: #A78BFA;
+  --pf-accent-glow: rgba(255, 94, 58, 0.22);
+  --pf-accent-border: rgba(255, 94, 58, 0.42);
+  --pf-accent-soft: rgba(255, 94, 58, 0.12);
+  --pf-btn-gradient: #FF5E3A;
+  --pf-btn-text: #FFFFFF;
+  --pf-btn-shadow: 0 2px 10px -2px rgba(255, 94, 58, 0.32);
+  --pf-fab-gradient: #1E1E24;
+  --pf-fab-text: #FFFFFF;
+  --pf-fab-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+  --pf-ambient-bg: radial-gradient(ellipse 70% 45% at 50% -10%, rgba(255, 255, 255, 0.03) 0%, transparent 65%);
+  --pf-hud-glow: radial-gradient(ellipse 70% 50% at 50% -10%, rgba(255, 94, 58, 0.12), transparent 80%);
+}
+
+:root[data-neon-theme="cyber-lime"] {
+  --pf-accent: #84CC16;
+  --pf-accent-secondary: #4ADE80;
+  --pf-accent-tertiary: #38BDF8;
+  --pf-accent-glow: rgba(132, 204, 22, 0.22);
+  --pf-accent-border: rgba(132, 204, 22, 0.42);
+  --pf-accent-soft: rgba(132, 204, 22, 0.12);
+  --pf-btn-gradient: #84CC16;
+  --pf-btn-text: #0B0B0E;
+  --pf-btn-shadow: 0 2px 10px -2px rgba(132, 204, 22, 0.28);
+  --pf-fab-gradient: #1E1E24;
+  --pf-fab-text: #FFFFFF;
+  --pf-fab-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(132, 204, 22, 0.28) inset;
+  --pf-ambient-bg: radial-gradient(ellipse 70% 45% at 50% -10%, rgba(132, 204, 22, 0.03) 0%, transparent 65%);
+  --pf-hud-glow: radial-gradient(ellipse 70% 50% at 50% -10%, rgba(132, 204, 22, 0.12), transparent 80%);
+}
+
+:root[data-neon-theme="crimson-iron"] {
+  --pf-accent: #EF4444;
+  --pf-accent-secondary: #F87171;
+  --pf-accent-tertiary: #FB923C;
+  --pf-accent-glow: rgba(239, 68, 68, 0.22);
+  --pf-accent-border: rgba(239, 68, 68, 0.42);
+  --pf-accent-soft: rgba(239, 68, 68, 0.12);
+  --pf-btn-gradient: #EF4444;
+  --pf-btn-text: #FFFFFF;
+  --pf-btn-shadow: 0 2px 10px -2px rgba(239, 68, 68, 0.30);
+  --pf-fab-gradient: #1E1E24;
+  --pf-fab-text: #FFFFFF;
+  --pf-fab-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(239, 68, 68, 0.28) inset;
+  --pf-ambient-bg: radial-gradient(ellipse 70% 45% at 50% -10%, rgba(239, 68, 68, 0.03) 0%, transparent 65%);
+  --pf-hud-glow: radial-gradient(ellipse 70% 50% at 50% -10%, rgba(239, 68, 68, 0.12), transparent 80%);
+}
+
+:root[data-neon-theme="ice-cyan"] {
+  --pf-accent: #38BDF8;
+  --pf-accent-secondary: #22D3EE;
+  --pf-accent-tertiary: #60A5FA;
+  --pf-accent-glow: rgba(56, 189, 248, 0.22);
+  --pf-accent-border: rgba(56, 189, 248, 0.42);
+  --pf-accent-soft: rgba(56, 189, 248, 0.12);
+  --pf-btn-gradient: #38BDF8;
+  --pf-btn-text: #0B0B0E;
+  --pf-btn-shadow: 0 2px 10px -2px rgba(56, 189, 248, 0.28);
+  --pf-fab-gradient: #1E1E24;
+  --pf-fab-text: #FFFFFF;
+  --pf-fab-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.28) inset;
+  --pf-ambient-bg: radial-gradient(ellipse 70% 45% at 50% -10%, rgba(56, 189, 248, 0.03) 0%, transparent 65%);
+  --pf-hud-glow: radial-gradient(ellipse 70% 50% at 50% -10%, rgba(56, 189, 248, 0.12), transparent 80%);
+}
+
+@layer base {
+  html {
+    background-color: #0B0B0E;
+    color: #FAFAFA;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: #0B0B0E;
+    color: #FAFAFA;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  /* Prevent iOS Safari auto-zoom on form inputs */
+  input, textarea, select {
+    font-size: 16px;
+  }
+}
+
+.glass-card {
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.glass-surface {
+  background: #111115;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.glass-bar {
+  background: rgba(11, 11, 14, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.pf-primary-btn {
+  background: var(--pf-btn-gradient);
+  color: var(--pf-btn-text);
+  box-shadow: var(--pf-btn-shadow);
+}
+
+.pf-primary-btn:hover {
+  filter: brightness(1.07);
+}
+
+.pf-accent-text {
+  color: var(--pf-accent);
+}
+
+.pf-accent-pill {
+  background: var(--pf-accent-soft);
+  border-color: var(--pf-accent-border);
+  color: var(--pf-accent);
+}
+
+@keyframes pf-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.pf-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(255, 255, 255, 0.085) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 200% 100%;
+  animation: pf-shimmer 1.6s ease-in-out infinite;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@keyframes pf-neon-mic-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+@keyframes pf-voice-wave {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.pf-mic-pulse-ring {
+  animation: pf-neon-mic-ring 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.pf-mic-pulse-ring-delay {
+  animation: pf-neon-mic-ring 1.5s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+}
+
+.pf-voice-bar {
+  animation: pf-voice-wave 0.9s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

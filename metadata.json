@@ -1,0 +1,6 @@
+{
+  "name": "FormaAI",
+  "description": "Inteligentna aplikacja PWA do zarządzania dietą, planem treningowym i regeneracją snu wspierana przez Gemini AI.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

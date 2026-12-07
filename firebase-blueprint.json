@@ -1,0 +1,1065 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Prywatny profil użytkownika z parametrami fizycznymi, celami kalorycznymi, makroskładnikami, celem kroków i celem snu.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identyfikator UID użytkownika Firebase Auth."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Wyświetlane imię lub pseudonim użytkownika."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Prywatny adres email użytkownika (PII)."
+        },
+        "dailyCaloriesGoal": {
+          "type": "number",
+          "description": "Dzienny cel kaloryczny (kcal, 800-10000)."
+        },
+        "proteinGoal": {
+          "type": "number",
+          "description": "Dzienny cel białka (g, 20-600)."
+        },
+        "carbsGoal": {
+          "type": "number",
+          "description": "Dzienny cel węglowodanów (g, 0-1200)."
+        },
+        "fatGoal": {
+          "type": "number",
+          "description": "Dzienny cel tłuszczów (g, 10-400)."
+        },
+        "trainingMacros": {
+          "type": "object",
+          "description": "Cel kaloryczny i makroskładników dla Dnia Treningowego ({ calories, protein, carbs, fat })."
+        },
+        "restMacros": {
+          "type": "object",
+          "description": "Cel kaloryczny i makroskładników dla Dnia Nietreningowego ({ calories, protein, carbs, fat })."
+        },
+        "sleepHoursGoal": {
+          "type": "number",
+          "description": "Dzienny cel snu (godziny, 4-14)."
+        },
+        "activePlanId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Identyfikator aktualnie wybranego planu treningowego (lub pusty string gdy brak planów)."
+        },
+        "activeDayIndex": {
+          "type": "number",
+          "description": "Indeks aktywnego dnia w planie treningowym (0-13)."
+        },
+        "nextWorkoutIndex": {
+          "type": "number",
+          "description": "Indeks kolejnego wariantu w dynamicznej kolejce FBW (0-13)."
+        },
+        "restDayCalorieAdjustment": {
+          "type": "number",
+          "description": "Opcjonalna korekta kalorii w Dzień Nietreningowy w kcal (-1500 do 1500, domyślnie 0)."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["mezczyzna", "kobieta"],
+          "description": "Płeć użytkownika wykorzystywana do kalkulacji makro."
+        },
+        "age": {
+          "type": "number",
+          "description": "Wiek w latach (14-100)."
+        },
+        "heightCm": {
+          "type": "number",
+          "description": "Wzrost w centymetrach (120-240)."
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Aktualna masa ciała w kilogramach (30-300)."
+        },
+        "activityLevel": {
+          "type": "string",
+          "enum": ["niska", "srednia", "wysoka", "bardzo_wysoka"],
+          "description": "Poziom codziennej aktywności fizycznej."
+        },
+        "primaryGoal": {
+          "type": "string",
+          "enum": ["redukcja", "utrzymanie", "masa"],
+          "description": "Główny cel sylwetkowy użytkownika."
+        },
+        "dailyStepsGoal": {
+          "type": "number",
+          "description": "Dzienny cel liczby kroków (1000-50000)."
+        },
+        "includeStepsInCalorieBudget": {
+          "type": "boolean",
+          "description": "Czy wliczać kalorie spalone z kroków do dziennego limitu kalorii."
+        },
+        "neonTheme": {
+          "type": "string",
+          "enum": ["pulseforge", "cyber-lime", "crimson-iron", "ice-cyan"],
+          "description": "Wybrany motyw akcentu neonowego aplikacji PULSEFORGE."
+        },
+        "deloadMode": {
+          "type": "object",
+          "description": "Tymczasowy 7-dniowy Tryb Deload ({ active, startedAtDateKey, endsAtDateKey, reductionPct }) skalujący docelowe serie i ciężary o 25-30%."
+        },
+        "autopilotEnabled": {
+          "type": "boolean",
+          "description": "Czy aktywny jest Tryb Autopilot AI (auto-przeliczanie makro i gotowości treningowej)."
+        },
+        "autopilotState": {
+          "type": "object",
+          "description": "Stan i metadane ostatniego przeliczenia Autopilot AI ({ lastRecalcDateKey, lastTrigger, lastNote, bmrKcal, tdeeKcal, avgSteps7d, weightTrendKg, goalDeltaKcal })."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Serwerowy znacznik czasu utworzenia profilu."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Serwerowy znacznik czasu ostatniej aktualizacji."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "dailyCaloriesGoal",
+        "proteinGoal",
+        "carbsGoal",
+        "fatGoal",
+        "sleepHoursGoal",
+        "activeDayIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailySteps": {
+      "title": "DailySteps",
+      "description": "Dzienny licznik kroków zapisywany pod datą YYYY-MM-DD dla zalogowanego użytkownika.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "steps": {
+          "type": "number",
+          "description": "Dzisiejsza liczba kroków (0-150000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "steps",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyHydration": {
+      "title": "DailyHydration",
+      "description": "Dzienny stan nawodnienia (ml), wpisów kofeiny ze znacznikiem czasu oraz codziennych suplementów pod datą YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "waterMl": {
+          "type": "number",
+          "description": "Dzisiejsza ilość wypitej wody w ml (0-15000)."
+        },
+        "waterGoalMl": {
+          "type": "number",
+          "description": "Dzienny cel wody w ml (domyślnie 3000, zakres 500-10000)."
+        },
+        "caffeineLogs": {
+          "type": "array",
+          "description": "Lista dzisiejszych dawek kofeiny ze znacznikiem czasu (max 20)."
+        },
+        "creatineTaken": {
+          "type": "boolean",
+          "description": "Czy przyjęto Kreatynę (5g)."
+        },
+        "citrullineTaken": {
+          "type": "boolean",
+          "description": "Czy przyjęto Cytrulinę (przed treningiem)."
+        },
+        "wpcTaken": {
+          "type": "boolean",
+          "description": "Czy przyjęto Białko WPC (1 miarka)."
+        },
+        "wpcMealId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Identyfikator powiązanego posiłku WPC w dzienniku jedzenia (pusty string gdy brak)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "waterMl",
+        "waterGoalMl",
+        "caffeineLogs",
+        "creatineTaken",
+        "citrullineTaken",
+        "wpcTaken",
+        "wpcMealId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyDayType": {
+      "title": "DailyDayType",
+      "description": "Typ dnia (treningowy lub nietreningowy) i status ukończenia treningu zapisywane pod datą YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": ["training", "rest"],
+          "description": "Typ dnia: training (Dzień Treningowy) lub rest (Dzień Nietreningowy)."
+        },
+        "workoutCompleted": {
+          "type": "boolean",
+          "description": "Czy użytkownik zakończył dziś trening i przesunął kolejkę FBW."
+        },
+        "completedVariantName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Nazwa ukończonego wariantu FBW (pusty string gdy nie ukończono)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "dayType",
+        "workoutCompleted",
+        "completedVariantName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MealEntry": {
+      "title": "MealEntry",
+      "description": "Zapisany posiłek z rozpoznanymi składnikami i makroskładnikami.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "mealType": {
+          "type": "string",
+          "enum": ["sniadanie", "obiad", "kolacja", "przekaska"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "rawInput": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["text", "photo", "manual"]
+        },
+        "ingredients": {
+          "type": "array",
+          "description": "Lista składników z gramaturą i makro (max 30)."
+        },
+        "totalCalories": {
+          "type": "number"
+        },
+        "totalProtein": {
+          "type": "number"
+        },
+        "totalCarbs": {
+          "type": "number"
+        },
+        "totalFat": {
+          "type": "number"
+        },
+        "aiNotes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "mealType",
+        "title",
+        "rawInput",
+        "source",
+        "ingredients",
+        "totalCalories",
+        "totalProtein",
+        "totalCarbs",
+        "totalFat",
+        "aiNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkoutPlan": {
+      "title": "WorkoutPlan",
+      "description": "Własny edytowalny plan treningowy użytkownika z dniami i ćwiczeniami.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "days": {
+          "type": "array",
+          "description": "Lista dni treningowych (max 14), z ćwiczeniami oraz opcjonalną listą do 2 ćwiczeń zapasowych (backupExercises) dla każdego ćwiczenia."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "notes",
+        "days",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkoutAdaptation": {
+      "title": "WorkoutAdaptation",
+      "description": "Dzisiejszy trening dopasowany przez AI Coach na podstawie diety i snu.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "baseDayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "intensityLevel": {
+          "type": "string",
+          "enum": ["niska", "umiarkowana", "wysoka", "regeneracja"]
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "nutritionContext": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "sleepContext": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "adaptedExercises": {
+          "type": "array",
+          "description": "Zmodyfikowana lista ćwiczeń (max 30)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["proposed", "accepted", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "baseDayName",
+        "intensityLevel",
+        "rationale",
+        "nutritionContext",
+        "sleepContext",
+        "adaptedExercises",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SleepLog": {
+      "title": "SleepLog",
+      "description": "Wpis o śnie wraz z oceną regeneracji AI (1-10) i rekomendacją treningową.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "bedTime": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "wakeTime": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "durationHours": {
+          "type": "number"
+        },
+        "feeling": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "source": {
+          "type": "string",
+          "enum": ["text", "screenshot"]
+        },
+        "recoveryScore": {
+          "type": "number"
+        },
+        "aiSummary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "trainingRecommendation": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "bedTime",
+        "wakeTime",
+        "durationHours",
+        "feeling",
+        "source",
+        "recoveryScore",
+        "aiSummary",
+        "trainingRecommendation",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomExercise": {
+      "title": "CustomExercise",
+      "description": "Własne ćwiczenie dodane przez użytkownika do bazy ćwiczeń.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "muscleGroup": {
+          "type": "string",
+          "enum": ["klatka", "plecy", "barki", "biceps", "triceps", "kaptury", "przedramie", "brzuch", "nogi", "kardio"]
+        },
+        "cue": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "defaultReps": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "defaultSets": {
+          "type": "number"
+        },
+        "defaultRestSec": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "muscleGroup",
+        "cue",
+        "defaultReps",
+        "defaultSets",
+        "defaultRestSec",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Pojedyncza wiadomość w historii rozmowy z PULSEFORGE AI Coach.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Znacznik czasu klienta (ms) do stabilnego sortowania wiadomości."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "role",
+        "content",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExerciseStat": {
+      "title": "ExerciseStat",
+      "description": "Historia ostatniego ciężaru, rekord życiowy (PR) oraz ostatnie zaliczone serie dla pojedynczego ćwiczenia.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exerciseKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exerciseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "lastWeightKg": {
+          "type": "number"
+        },
+        "lastReps": {
+          "type": "number"
+        },
+        "lastDateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "prWeightKg": {
+          "type": "number"
+        },
+        "prReps": {
+          "type": "number"
+        },
+        "prDateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "recentSets": {
+          "type": "array",
+          "description": "Ostatnie zaliczone serie (max 30)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "exerciseKey",
+        "exerciseName",
+        "lastWeightKg",
+        "lastReps",
+        "lastDateKey",
+        "prWeightKg",
+        "prReps",
+        "prDateKey",
+        "recentSets",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomQuickProduct": {
+      "title": "CustomQuickProduct",
+      "description": "Własny produkt użytkownika do szybkiego dopięcia makroskładników w zakładce Jedzenie.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["protein", "carbs", "fat"]
+        },
+        "portionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "baseGrams": {
+          "type": "number",
+          "description": "Bazowa gramatura porcji w gramach (1-2000)."
+        },
+        "calories": {
+          "type": "number",
+          "description": "Kalorie dla porcji bazowej (0-5000)."
+        },
+        "protein": {
+          "type": "number",
+          "description": "Białko w gramach dla porcji bazowej (0-300)."
+        },
+        "carbs": {
+          "type": "number",
+          "description": "Węglowodany w gramach dla porcji bazowej (0-600)."
+        },
+        "fat": {
+          "type": "number",
+          "description": "Tłuszcze w gramach dla porcji bazowej (0-300)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "category",
+        "portionLabel",
+        "baseGrams",
+        "calories",
+        "protein",
+        "carbs",
+        "fat",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteMeal": {
+      "title": "FavoriteMeal",
+      "description": "Ulubiony posiłek zapisany przez użytkownika do ponownego dodawania jednym kliknięciem.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceMealKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "mealType": {
+          "type": "string",
+          "enum": ["sniadanie", "obiad", "kolacja", "przekaska"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "rawInput": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["text", "photo", "manual"]
+        },
+        "ingredients": {
+          "type": "array",
+          "description": "Lista składników z gramaturą i makro (max 30)."
+        },
+        "totalCalories": {
+          "type": "number"
+        },
+        "totalProtein": {
+          "type": "number"
+        },
+        "totalCarbs": {
+          "type": "number"
+        },
+        "totalFat": {
+          "type": "number"
+        },
+        "aiNotes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "sourceMealKey",
+        "mealType",
+        "title",
+        "rawInput",
+        "source",
+        "ingredients",
+        "totalCalories",
+        "totalProtein",
+        "totalCarbs",
+        "totalFat",
+        "aiNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WeightLog": {
+      "title": "WeightLog",
+      "description": "Poranny pomiar masy ciała (kg) zapisywany pod datą YYYY-MM-DD dla zalogowanego użytkownika.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Poranna waga ciała w kilogramach (30-300)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "weightKg",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExerciseNote": {
+      "title": "ExerciseNote",
+      "description": "Trwała notatka techniczna użytkownika przypisana do konkretnego ćwiczenia (np. wysokość siedziska, szerokość chwytu).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exerciseKey": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exerciseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "exerciseKey",
+        "exerciseName",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyCalorieAdjustment": {
+      "title": "DailyCalorieAdjustment",
+      "description": "Tymczasowa dzienna korekta bilansu kalorycznego (Bilans Tygodniowy) zapisywana pod datą YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "deltaKcal": {
+          "type": "number",
+          "description": "Korekta dziennego celu kalorycznego w kcal (-2000 do 2000, np. -200)."
+        },
+        "sourceDateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Data YYYY-MM-DD dnia z nadwyżką, z którego wyliczono korektę."
+        },
+        "sourceSurplusKcal": {
+          "type": "number",
+          "description": "Rozłożona nadwyżka kaloryczna z dnia źródłowego w kcal (0-10000)."
+        },
+        "spreadDays": {
+          "type": "number",
+          "description": "Liczba kolejnych dni rozłożenia nadwyżki (2, 3 lub 5)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "deltaKcal",
+        "sourceDateKey",
+        "sourceSurplusKcal",
+        "spreadDays",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Prywatny dokument profilu, parametrów fizycznych i celów użytkownika."
+    },
+    "/users/{userId}/dailySteps/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailySteps" },
+      "description": "Dzienne wpisy kroków użytkownika indeksowane po dacie YYYY-MM-DD."
+    },
+    "/users/{userId}/dailyHydration/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyHydration" },
+      "description": "Dzienne nawodnienie, kofeina i suplementy użytkownika indeksowane po dacie YYYY-MM-DD."
+    },
+    "/users/{userId}/dailyDayTypes/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyDayType" },
+      "description": "Dzienny tryb dnia (treningowy / nietreningowy) oraz status zakończenia treningu indeksowane po dacie YYYY-MM-DD."
+    },
+    "/users/{userId}/meals/{mealId}": {
+      "schema": { "$ref": "#/entities/MealEntry" },
+      "description": "Prywatny dziennik posiłków użytkownika."
+    },
+    "/users/{userId}/workoutPlans/{planId}": {
+      "schema": { "$ref": "#/entities/WorkoutPlan" },
+      "description": "Prywatny plan treningowy użytkownika."
+    },
+    "/users/{userId}/workoutAdaptations/{adaptationId}": {
+      "schema": { "$ref": "#/entities/WorkoutAdaptation" },
+      "description": "Dzisiejsze adaptacje treningowe AI Coach."
+    },
+    "/users/{userId}/sleepLogs/{sleepId}": {
+      "schema": { "$ref": "#/entities/SleepLog" },
+      "description": "Prywatne logi snu i oceny regeneracji AI."
+    },
+    "/users/{userId}/customExercises/{exerciseId}": {
+      "schema": { "$ref": "#/entities/CustomExercise" },
+      "description": "Prywatna baza własnych ćwiczeń użytkownika."
+    },
+    "/users/{userId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Prywatna historia rozmowy użytkownika z PULSEFORGE AI Coach."
+    },
+    "/users/{userId}/exerciseStats/{exerciseKey}": {
+      "schema": { "$ref": "#/entities/ExerciseStat" },
+      "description": "Historia ostatnich wyników i rekordy życiowe (PR) ćwiczeń użytkownika."
+    },
+    "/users/{userId}/customQuickProducts/{productId}": {
+      "schema": { "$ref": "#/entities/CustomQuickProduct" },
+      "description": "Własne produkty użytkownika do Szybkiego Dopięcia makroskładników."
+    },
+    "/users/{userId}/favorite_meals/{favoriteId}": {
+      "schema": { "$ref": "#/entities/FavoriteMeal" },
+      "description": "Ulubione posiłki użytkownika zapisane gwiazdką do szybkiego ponownego dodawania."
+    },
+    "/users/{userId}/weightLogs/{dateKey}": {
+      "schema": { "$ref": "#/entities/WeightLog" },
+      "description": "Dzienne pomiary porannej masy ciała użytkownika indeksowane po dacie YYYY-MM-DD."
+    },
+    "/users/{userId}/exerciseNotes/{exerciseKey}": {
+      "schema": { "$ref": "#/entities/ExerciseNote" },
+      "description": "Trwałe notatki techniczne użytkownika przypisane do ćwiczeń (np. wysokość siedziska, szerokość chwytu)."
+    },
+    "/users/{userId}/daily_calorie_adjustments/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyCalorieAdjustment" },
+      "description": "Tymczasowe dzienne korekty celu kalorycznego (Bilans Tygodniowy) indeksowane po dacie YYYY-MM-DD."
+    }
+  }
+}
